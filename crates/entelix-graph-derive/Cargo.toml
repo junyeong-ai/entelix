@@ -28,4 +28,7 @@ quote = { workspace = true }
 proc-macro2 = { workspace = true }
 
 [dev-dependencies]
-entelix-graph = { workspace = true }
+# Path-only (no workspace inherit) so cargo strips this dev-dep from the
+# published crate — entelix-graph cannot be on crates.io before this
+# proc-macro it depends on at runtime.
+entelix-graph = { path = "../entelix-graph" }

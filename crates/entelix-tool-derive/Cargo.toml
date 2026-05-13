@@ -30,7 +30,10 @@ proc-macro2 = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 entelix-core = { workspace = true }
-entelix-tools = { workspace = true }
+# Path-only (no workspace inherit) so cargo strips this dev-dep from the
+# published crate — entelix-tools cannot be on crates.io before this
+# proc-macro it depends on at runtime.
+entelix-tools = { path = "../entelix-tools" }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

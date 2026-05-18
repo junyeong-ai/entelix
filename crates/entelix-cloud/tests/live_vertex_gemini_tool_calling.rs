@@ -83,11 +83,36 @@ async fn vertex_gemini_function_tool_call() {
         .build()
         .expect("VertexTransport built from ADC chain");
 
-    // A canonical function tool — single required string input,
-    // unambiguous prompt the model can only satisfy by calling
-    // the tool. The schema is deliberately minimal so the
-    // assertion stays robust against vendor preference for short
-    // function-call payloads.
+    // A function tool exercising every Gemini schema-dialect
+    // translation the codec handles, in the wire shapes
+    // `schemars 1.x` actually emits:
+    //
+    // - `city` (`String`) — baseline string with description.
+    // - `unit` (`Option<String>`) — nullable array form
+    //   `type: ["string", "null"]`. The codec rewrites this to
+    //   `type: "string"` + `nullable: true` (Gemini's protobuf
+    //   schema rejects the array form with `Proto field is not
+    //   repeating, cannot start list`).
+    // - `scale` (`enum Scale { Exact, Rounded }` without doc comments)
+    //   — bare `oneOf: [{const: …}]`. The codec collapses to
+    //   `type: "string"` + `enum: [...]`.
+    // - `mode` (`enum Mode { Detailed, Brief }` *with* doc comments
+    //   on each variant) — `oneOf: [{const, description, type}, …]`,
+    //   the dominant shape in production. The codec collapses to
+    //   `type` + `enum` and folds each variant's description into
+    //   the parent's `description` as a Markdown bullet list so the
+    //   model retains the per-value documentation.
+    // - `source` (`#[serde(tag="kind")] enum Source { Station{…},
+    //   Forecast{…} }`) — internally-tagged enum. schemars emits
+    //   each variant as a oneOf alternative whose `kind` property
+    //   is a `{type:"string", const:"<variant>"}` standalone
+    //   literal. Each per-variant `const` translates to a
+    //   single-value `enum` so Vertex's `Unknown name "const"`
+    //   rejection cannot surface.
+    //
+    // Without these translations Vertex returns
+    // `400 Unknown name "type"` / `Unknown name "const"` and the
+    // run fails before the model ever sees the prompt.
     let weather_tool = ToolSpec::function(
         TOOL_NAME,
         "Get the current weather for a specific city. \
@@ -98,6 +123,59 @@ async fn vertex_gemini_function_tool_call() {
                 "city": {
                     "type": "string",
                     "description": "City name, e.g. `Seoul` or `Tokyo`."
+                },
+                "unit": {
+                    "type": ["string", "null"],
+                    "description": "Optional temperature unit, e.g. `celsius` or `fahrenheit`."
+                },
+                "scale": {
+                    "description": "Reporting scale.",
+                    "oneOf": [
+                        { "const": "exact" },
+                        { "const": "rounded" }
+                    ]
+                },
+                "mode": {
+                    "description": "Report verbosity.",
+                    "oneOf": [
+                        {
+                            "const": "detailed",
+                            "description": "Multi-paragraph forecast with hourly breakdown.",
+                            "type": "string"
+                        },
+                        {
+                            "const": "brief",
+                            "description": "One-sentence summary of current conditions.",
+                            "type": "string"
+                        }
+                    ]
+                },
+                "source": {
+                    "description": "Weather data origin.",
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "const": "station" },
+                                "station_id": {
+                                    "type": "string",
+                                    "description": "Observation station identifier."
+                                }
+                            },
+                            "required": ["kind", "station_id"]
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "const": "forecast" },
+                                "model_name": {
+                                    "type": "string",
+                                    "description": "Numerical-forecast model identifier."
+                                }
+                            },
+                            "required": ["kind", "model_name"]
+                        }
+                    ]
                 }
             },
             "required": ["city"]

@@ -15,7 +15,12 @@
 //!   functionResponse: { name, response: { ... } } }]}]`. Gemini does
 //!   not roundtrip `tool_use_id`; the codec records the `LossyEncode`.
 //! - IR `ContentPart::ToolUse` → `parts: [{ functionCall: { name, args } }]`.
-//! - IR `tools` → `tools: [{ functionDeclarations: [...] }]`.
+//! - IR `tools` → `tools: [{ functionDeclarations: [...] }]`. Each
+//!   declaration's `parameters` is dialect-translated from JSON
+//!   Schema 2020-12 (`type: [T, "null"]`, `oneOf`/`anyOf` of `{const}`
+//!   alternatives, standalone `{const}` literals) into Gemini's
+//!   OpenAPI 3.0 subset (`nullable: true`, `enum`) at encode time —
+//!   see [`encode_input_schema`] for the three translation rules.
 //! - IR `tool_choice` → `toolConfig: { functionCallingConfig: { mode } }`.
 //! - Streaming SSE: `data: {...}\n\n` per chunk; each chunk is a full
 //!   `GenerateContentResponse` with delta text in `candidates[0].content`.
@@ -329,6 +334,16 @@ fn encode_gemini_structured_output(
     body: &mut Map<String, Value>,
     warnings: &mut Vec<ModelWarning>,
 ) -> Result<()> {
+    // Operator-supplied `response_format` schemas route through the
+    // same strip funnel every advertised tool receives via
+    // `SchemaToolAdapter`. Both `responseJsonSchema` (Native, vendor-
+    // side validation, but `schemars` envelope keys would still leak
+    // operator content to the wire) and the synthetic function
+    // declaration's `parameters` (Tool, forced-call) consume the
+    // pre-stripped form. The Tool path additionally runs the
+    // dialect translation rules so the synthetic decl is no different
+    // from a registered function tool on the Gemini wire.
+    let stripped = crate::LlmFacingSchema::strip(&format.json_schema.schema);
     let strategy = match format.strategy {
         OutputStrategy::Auto | OutputStrategy::Native => OutputStrategy::Native,
         explicit => explicit,
@@ -336,10 +351,7 @@ fn encode_gemini_structured_output(
     match strategy {
         OutputStrategy::Native => {
             generation_config.insert("responseMimeType".into(), json!("application/json"));
-            generation_config.insert(
-                "responseJsonSchema".into(),
-                format.json_schema.schema.clone(),
-            );
+            generation_config.insert("responseJsonSchema".into(), stripped);
             if !format.strict {
                 warnings.push(ModelWarning::LossyEncode {
                     field: "response_format.strict".into(),
@@ -356,12 +368,14 @@ fn encode_gemini_structured_output(
             // `allowedFunctionNames: [name]` is the canonical
             // forced-call shape.
             let tool_name = format.json_schema.name.clone();
+            let parameters =
+                encode_input_schema(&stripped, "response_format.json_schema.schema", warnings);
             let synthetic_decl = json!({
                 "name": tool_name,
                 "description": format!(
                     "Emit the response as a JSON object matching the {tool_name} schema."
                 ),
-                "parameters": format.json_schema.schema.clone(),
+                "parameters": parameters,
             });
             body.insert(
                 "tools".into(),
@@ -791,11 +805,18 @@ fn encode_tools(tools: &[crate::ir::ToolSpec], warnings: &mut Vec<ModelWarning>)
     let mut tool_entries: Vec<Value> = Vec::new();
     for (idx, t) in tools.iter().enumerate() {
         match &t.kind {
-            ToolKind::Function { input_schema } => declarations.push(json!({
-                "name": t.name,
-                "description": t.description,
-                "parameters": input_schema,
-            })),
+            ToolKind::Function { input_schema } => {
+                let parameters = encode_input_schema(
+                    input_schema,
+                    &format!("tools[{idx}].input_schema"),
+                    warnings,
+                );
+                declarations.push(json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": parameters,
+                }));
+            }
             ToolKind::WebSearch { .. } => {
                 // Gemini's google_search built-in is parameterless — domain
                 // restrictions and use caps are not exposed on the wire.
@@ -847,6 +868,592 @@ fn encode_tool_choice(choice: &ToolChoice) -> Value {
         cfg.insert("allowedFunctionNames".into(), json!([name]));
     }
     config
+}
+
+/// Translate an IR JSON Schema (a `serde_json::Value` produced by
+/// `LlmFacingSchema::strip` over the schemars output) into Gemini's
+/// OpenAPI 3.0 subset dialect.
+///
+/// Gemini's `functionDeclarations[].parameters` does **not** accept
+/// three JSON Schema 2020-12 keywords that OpenAI / Anthropic / Bedrock
+/// consume natively. The codec rewrites each at encode time:
+///
+/// - **Rule A — nullable array form.** `type: [T, "null"]` (`schemars`
+///   for `Option<T>`) → `type: T` plus a sibling `nullable: true`.
+///   Gemini's protobuf schema types `type` as a scalar, so any array
+///   on that field fails with `Proto field is not repeating, cannot
+///   start list`.
+/// - **Rule B — `oneOf`/`anyOf` of `{const}` alternatives.** The shape
+///   `schemars` emits for Rust enum variants — bare `{const}` (no
+///   doc comment) or `{const, description, type}` (variant with a
+///   doc comment, the dominant production shape) → a single schema
+///   with `type` + `enum`. Per-variant `description` folds into the
+///   parent's `description` as a Markdown bullet list so the model
+///   retains per-value docstrings.
+/// - **Rule C — standalone `const` literal.** Any schema-walk
+///   position carrying `const` outside a `oneOf`/`anyOf` collapse
+///   target — typically the discriminator property of an
+///   internally-tagged enum (`#[serde(tag = "kind")] enum E { A {…} }`
+///   emits each variant's `kind` field as `{"type": "string",
+///   "const": "<variant>"}`) → `{type, enum: [const_value]}`.
+///
+/// Translations are vendor-specific — OpenAI / Anthropic / Bedrock
+/// accept the JSON Schema 2020-12 forms verbatim — so they live
+/// inside this codec rather than in `LlmFacingSchema::strip` (which
+/// stays vendor-agnostic and only strips envelope-meta keys every
+/// vendor ignores).
+///
+/// Inputs Gemini cannot represent (degenerate `type: ["null"]`,
+/// multi-type unions, mixed-type const disjunctions, type/const
+/// disagreement, …) surface through [`ModelWarning::LossyEncode`]
+/// so the operator sees the coercion rather than chasing the
+/// vendor's 400 down a stack trace.
+///
+/// The walk dispatches in three phases per schema node:
+/// 1. Rule B collapse takes the whole node when the parent is a pure
+///    const disjunction.
+/// 2. Rule C takes the whole node when `const` appears alone.
+/// 3. Otherwise the default key walk handles `type` (Rule A) and
+///    recurses into structural keys via [`walk_schema_key`].
+fn encode_input_schema(schema: &Value, path: &str, warnings: &mut Vec<ModelWarning>) -> Value {
+    let Some(obj) = schema.as_object() else {
+        // Boolean schema (`additionalProperties: false`, `items: true`)
+        // or any non-object leaf — clone through unchanged. The
+        // schema-walk targets only object nodes.
+        return schema.clone();
+    };
+
+    if let Some(collapsed) = try_collapse_const_alternatives(obj, path, warnings) {
+        return collapsed.emit(obj, path, warnings);
+    }
+
+    if obj.contains_key("const") && !obj.contains_key("enum") {
+        return translate_const_literal(obj, path, warnings);
+    }
+
+    let mut out = Map::new();
+    for (key, value) in obj {
+        if key == "type" {
+            apply_type_rule(value, path, warnings, &mut out);
+            continue;
+        }
+        out.insert(key.clone(), walk_schema_key(key, value, path, warnings));
+    }
+    Value::Object(out)
+}
+
+/// Walk a single non-`type` schema key. Structural keys
+/// (`properties`, `items`, `additionalProperties`, `not`, `anyOf` /
+/// `oneOf` / `allOf`) recurse into [`encode_input_schema`] so the
+/// dialect rules apply at every depth; everything else (`description`,
+/// `enum`, `default`, `required`, `format`, bounds, vendor metadata)
+/// clones through verbatim because `LlmFacingSchema::strip` already
+/// removed envelope-meta the model should not see.
+///
+/// Shared by `encode_input_schema`'s main walk, `ConstCollapse::emit`'s
+/// sibling walk, and `translate_const_literal`'s post-prologue walk —
+/// new key support (or a key reclassification when Gemini's dialect
+/// expands) lands in one place.
+fn walk_schema_key(
+    key: &str,
+    value: &Value,
+    path: &str,
+    warnings: &mut Vec<ModelWarning>,
+) -> Value {
+    match key {
+        "properties" => walk_properties(value, path, warnings),
+        "items" => match value {
+            // `items` is either a single schema (homogeneous array)
+            // or an array of schemas (tuple validation — Gemini does
+            // not accept this, but the walk preserves whatever was
+            // there so the vendor's rejection carries the original
+            // shape rather than our re-encoded guess).
+            Value::Array(arr) => Value::Array(
+                arr.iter()
+                    .enumerate()
+                    .map(|(i, v)| encode_input_schema(v, &format!("{path}.items[{i}]"), warnings))
+                    .collect(),
+            ),
+            other => encode_input_schema(other, &format!("{path}.items"), warnings),
+        },
+        "additionalProperties" | "not" => {
+            encode_input_schema(value, &format!("{path}.{key}"), warnings)
+        }
+        "anyOf" | "oneOf" | "allOf" => walk_schema_array(value, path, key, warnings),
+        _ => value.clone(),
+    }
+}
+
+/// Outcome of the `oneOf` / `anyOf` const-collapse rule. Built only
+/// when every alternative is a `{const: X}` object — possibly
+/// decorated with the per-variant doc keys `schemars 1.x` emits for
+/// Rust enum variants (`description`, `title`) and a redundant
+/// `type` consistent with the const's scalar shape. Other shapes
+/// (struct-variant alternatives with `properties`, mixed-type
+/// consts, non-scalar consts) decline collapse.
+struct ConstCollapse {
+    /// The disjunction keyword (`"oneOf"` or `"anyOf"`) that was
+    /// collapsed. Recorded so the emit step knows which input key to
+    /// drop on its way to the output map.
+    source_key: &'static str,
+    /// Inferred Gemini OpenAPI 3.0 scalar type for the collapsed
+    /// `enum`. Drives the emitted `type` field.
+    scalar_type: &'static str,
+    /// The collected `const` values, in source order, ready to land
+    /// inside the emitted `enum` array.
+    values: Vec<Value>,
+    /// Per-alternative `description` field, in source order — `None`
+    /// when that alternative omitted the key. Folded into the parent
+    /// schema's `description` so the model retains the per-value
+    /// docstring `schemars` generated from each Rust enum variant's
+    /// doc comment.
+    descriptions: Vec<Option<String>>,
+}
+
+impl ConstCollapse {
+    /// Emit the collapsed schema. Drops the source disjunction key
+    /// and the input's sibling `type` (collapse-inferred type wins).
+    /// Per-alternative descriptions fold into the parent's
+    /// `description`; the original parent description (if any) leads
+    /// and the per-value lines follow.
+    fn emit(self, obj: &Map<String, Value>, path: &str, warnings: &mut Vec<ModelWarning>) -> Value {
+        let parent_desc = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let alt_block = self.fold_alternative_descriptions();
+
+        let mut out = Map::new();
+        out.insert("type".into(), Value::String(self.scalar_type.to_owned()));
+        out.insert("enum".into(), Value::Array(self.values));
+        if let Some(description) = merge_descriptions(parent_desc, alt_block) {
+            out.insert("description".into(), Value::String(description));
+        }
+
+        for (key, value) in obj {
+            if matches!(
+                key.as_str(),
+                "oneOf" | "anyOf" | "type" | "enum" | "description"
+            ) {
+                if key == "type"
+                    && let Some(sibling) = value.as_str()
+                    && sibling != self.scalar_type
+                {
+                    // Operator-supplied `type` disagrees with the
+                    // const-inferred one — surface the discarded
+                    // value so an inconsistent schema does not
+                    // silently coerce.
+                    warnings.push(ModelWarning::LossyEncode {
+                        field: format!("{path}.type"),
+                        detail: format!(
+                            "schema mixes `{source}` of consts (inferred type `{inferred}`) \
+                             with a sibling `type: \"{sibling}\"` — the inferred type is \
+                             authoritative",
+                            source = self.source_key,
+                            inferred = self.scalar_type,
+                        ),
+                    });
+                }
+                continue;
+            }
+            out.insert(key.clone(), walk_schema_key(key, value, path, warnings));
+        }
+        Value::Object(out)
+    }
+
+    /// Render the per-alternative descriptions as a single Markdown
+    /// bullet block. `None` when every alternative omitted the key
+    /// (nothing to fold).
+    fn fold_alternative_descriptions(&self) -> Option<String> {
+        if self.descriptions.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut lines: Vec<String> = Vec::with_capacity(self.values.len());
+        for (value, desc) in self.values.iter().zip(self.descriptions.iter()) {
+            let value_str = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            match desc {
+                Some(text) => lines.push(format!("- `{value_str}`: {text}")),
+                None => lines.push(format!("- `{value_str}`")),
+            }
+        }
+        Some(format!("Values:\n{}", lines.join("\n")))
+    }
+}
+
+/// Join the parent schema's original `description` (if any) with the
+/// collapsed alternatives' folded description block (if any). `None`
+/// only when neither source had a description.
+fn merge_descriptions(parent: Option<String>, alternatives: Option<String>) -> Option<String> {
+    match (parent, alternatives) {
+        (Some(p), Some(a)) => Some(format!("{p}\n\n{a}")),
+        (Some(p), None) => Some(p),
+        (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// Map a JSON value to its Gemini OpenAPI 3.0 scalar `type` name.
+/// `Number` splits by `is_i64()` / `is_u64()` so int-only consts emit
+/// `"integer"` and float consts emit `"number"`. Non-scalar values
+/// (object, array, null) return `None` — Gemini's enum acceptance is
+/// not documented for non-scalars, so the caller decides whether to
+/// proceed or decline.
+fn infer_scalar_type(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(_) => Some("string"),
+        Value::Bool(_) => Some("boolean"),
+        Value::Number(n) if n.is_i64() || n.is_u64() => Some("integer"),
+        Value::Number(_) => Some("number"),
+        _ => None,
+    }
+}
+
+/// Translate a schema carrying a standalone `const` literal into the
+/// equivalent single-value `enum` shape. Gemini's OpenAPI 3.0 subset
+/// rejects `const`; `enum: [X]` is the lossless equivalent every
+/// JSON Schema validator already treats identically.
+///
+/// Fires on any schema-walk position whose object has `const` and
+/// lacks `enum` — typically the discriminator property of an
+/// internally-tagged enum (`#[serde(tag = "kind")]` → schemars emits
+/// each variant's `kind` field as `{"type":"string","const":"<name>"}`).
+///
+/// Sibling `type` is honoured when consistent with the const's
+/// inferred scalar type; inconsistent sibling types coerce to the
+/// inferred type and emit `LossyEncode` so an operator-buggy schema
+/// surfaces rather than silently coercing.
+fn translate_const_literal(
+    obj: &Map<String, Value>,
+    path: &str,
+    warnings: &mut Vec<ModelWarning>,
+) -> Value {
+    let const_value = obj["const"].clone();
+    let inferred = infer_scalar_type(&const_value);
+    let sibling_type = obj.get("type").and_then(Value::as_str);
+
+    let mut out = Map::new();
+    match (sibling_type, inferred) {
+        (Some(sibling), Some(inferred_type)) if sibling != inferred_type => {
+            warnings.push(ModelWarning::LossyEncode {
+                field: format!("{path}.type"),
+                detail: format!(
+                    "standalone `const` inferred type `{inferred_type}` disagrees \
+                     with sibling `type: \"{sibling}\"` — using inferred"
+                ),
+            });
+            out.insert("type".into(), Value::String((*inferred_type).to_owned()));
+        }
+        (Some(sibling), _) => {
+            out.insert("type".into(), Value::String(sibling.to_owned()));
+        }
+        (None, Some(inferred_type)) => {
+            out.insert("type".into(), Value::String((*inferred_type).to_owned()));
+        }
+        (None, None) => {
+            // Non-scalar const with no operator-supplied `type` — the
+            // codec emits a bare `enum: [<value>]` with no type signal,
+            // because there is no scalar type to infer. Surface the
+            // missing-type situation so the operator sees what the
+            // codec produced; the vendor's response to a typeless
+            // enum is the vendor's call to make.
+            warnings.push(ModelWarning::LossyEncode {
+                field: format!("{path}.const"),
+                detail: "non-scalar `const` (object/array/null) lacks an explicit \
+                         sibling `type`; emitted as bare `enum: [<value>]` with no \
+                         type signal"
+                    .into(),
+            });
+        }
+    }
+    out.insert("enum".into(), Value::Array(vec![const_value]));
+
+    // Walk the remaining keys — `const`, `type`, and `enum` were
+    // absorbed above.
+    for (key, value) in obj {
+        if matches!(key.as_str(), "const" | "type" | "enum") {
+            continue;
+        }
+        out.insert(key.clone(), walk_schema_key(key, value, path, warnings));
+    }
+    Value::Object(out)
+}
+
+/// Try to collapse a `oneOf` / `anyOf` array of const alternatives
+/// into a single `type` + `enum`. Returns `None` when any condition
+/// for safe collapse is unmet — the caller then walks the
+/// disjunction as a normal schema array.
+///
+/// Conditions (all must hold):
+/// 1. The parent has either `oneOf` or `anyOf` (but not both).
+/// 2. The disjunction has at least one alternative.
+/// 3. The parent does not carry structural object-shape keys
+///    (`properties` / `items` / `additionalProperties` / `not` /
+///    `allOf`). Mixing `oneOf:[{const}]` with object-shape keys is
+///    an operator anti-pattern that cannot be safely collapsed —
+///    the resulting `{type:"string", enum:[…], properties:{…}}`
+///    would be structurally contradictory.
+/// 4. The parent does not already carry a competing value-spec
+///    (`enum` or standalone `const`) that the collapse would
+///    silently override — those signal an operator-buggy schema
+///    whose original intent must reach the vendor unaltered.
+/// 5. Every alternative is an object whose key set is a subset of
+///    `{const, description, title, type}`. The `const` key is
+///    required; the others are the doc-decoration `schemars 1.x`
+///    emits for documented Rust enum variants. Any other key
+///    (e.g. `properties` in struct-variant enums) declines.
+/// 6. Every `const` value is the same JSON scalar shape (string /
+///    integer / float / bool). Mixed-type, object, array, and null
+///    consts decline.
+/// 7. When an alternative carries a sibling `type`, it must match
+///    the const's inferred scalar type. Inconsistency declines —
+///    the schema is operator-buggy and should surface as the
+///    vendor's rejection rather than a silent coercion.
+fn try_collapse_const_alternatives(
+    obj: &Map<String, Value>,
+    path: &str,
+    warnings: &mut Vec<ModelWarning>,
+) -> Option<ConstCollapse> {
+    if obj.contains_key("enum") || obj.contains_key("const") {
+        return None;
+    }
+    if STRUCTURAL_OBJECT_KEYS.iter().any(|k| obj.contains_key(*k)) {
+        return None;
+    }
+    let (source_key, alternatives) = match (obj.get("oneOf"), obj.get("anyOf")) {
+        (Some(Value::Array(arr)), None) => ("oneOf", arr),
+        (None, Some(Value::Array(arr))) => ("anyOf", arr),
+        _ => return None,
+    };
+    if alternatives.is_empty() {
+        return None;
+    }
+    let mut values: Vec<Value> = Vec::with_capacity(alternatives.len());
+    let mut descriptions: Vec<Option<String>> = Vec::with_capacity(alternatives.len());
+    let mut inferred: Option<&'static str> = None;
+    for alt in alternatives {
+        let alt_obj = alt.as_object()?;
+        let const_value = alt_obj.get("const")?;
+        let Some(alt_type) = infer_scalar_type(const_value) else {
+            // Object / array / null consts: conservative skip.
+            return decline_collapse(source_key, path, warnings);
+        };
+        // Verify the alternative's key set is the allowed subset.
+        // Any unexpected key signals a richer shape (struct-variant
+        // enum, vendor extension, …) that cannot be safely folded.
+        for key in alt_obj.keys() {
+            if !matches!(key.as_str(), "const" | "description" | "title" | "type") {
+                return decline_collapse(source_key, path, warnings);
+            }
+        }
+        // If the alternative carries a sibling `type`, it must match
+        // the const-inferred scalar type — otherwise the operator's
+        // schema is internally inconsistent and the collapse would
+        // silently pick one side.
+        if let Some(sibling_type) = alt_obj.get("type").and_then(Value::as_str)
+            && sibling_type != alt_type
+        {
+            return decline_collapse(source_key, path, warnings);
+        }
+        match inferred {
+            None => inferred = Some(alt_type),
+            Some(existing) if existing == alt_type => {}
+            // Number promotes integer → number when mixed integer + float.
+            Some("integer") if alt_type == "number" => inferred = Some("number"),
+            Some("number") if alt_type == "integer" => {}
+            Some(_) => return decline_collapse(source_key, path, warnings),
+        }
+        values.push(const_value.clone());
+        descriptions.push(
+            alt_obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    let scalar_type = inferred?;
+    Some(ConstCollapse {
+        source_key,
+        scalar_type,
+        values,
+        descriptions,
+    })
+}
+
+/// Keys whose presence on a parent schema means the schema is
+/// structurally object-shaped, not enum-shaped — collapsing a
+/// `oneOf` of consts in that context would produce a contradictory
+/// `{type:"string", enum:[…], properties:{…}}`. Used by
+/// [`try_collapse_const_alternatives`].
+const STRUCTURAL_OBJECT_KEYS: &[&str] = &[
+    "properties",
+    "items",
+    "additionalProperties",
+    "not",
+    "allOf",
+];
+
+/// Helper used by `try_collapse_const_alternatives` when the
+/// disjunction *looks* like a const-only collapse target but a
+/// structural condition fails (decorated alternative, type-mixed
+/// consts, object const, …). Emits one `LossyEncode` so the operator
+/// sees the pattern was recognised and intentionally not collapsed.
+/// The warning reports the codec's decision; the disjunction is
+/// still walked node-by-node, so individual const alternatives
+/// downstream may still translate via Rule C — predicting the
+/// vendor's final acceptance is the vendor's job, not the codec's.
+fn decline_collapse(
+    source_key: &'static str,
+    path: &str,
+    warnings: &mut Vec<ModelWarning>,
+) -> Option<ConstCollapse> {
+    warnings.push(ModelWarning::LossyEncode {
+        field: format!("{path}.{source_key}"),
+        detail: format!(
+            "`{source_key}` of consts cannot collapse to a single `type` + `enum` — \
+             alternatives carry extra keys, mixed JSON types, or non-scalar \
+             const values; walking the disjunction node-by-node instead"
+        ),
+    });
+    None
+}
+
+/// Apply Rule A (`type: [T, "null"]` → `type: T` + `nullable: true`)
+/// to a `type` field's value, writing the resulting key(s) into the
+/// output map. Inputs Gemini cannot represent (`type: ["null"]`,
+/// empty array, multi-type unions, non-string/array scalar) surface
+/// through `LossyEncode` and are coerced toward the closest Gemini-
+/// representable shape; the standalone scalar case passes through.
+fn apply_type_rule(
+    value: &Value,
+    path: &str,
+    warnings: &mut Vec<ModelWarning>,
+    out: &mut Map<String, Value>,
+) {
+    match value {
+        Value::String(_) => {
+            out.insert("type".into(), value.clone());
+        }
+        Value::Array(types) => {
+            let mut non_null: Vec<&str> = Vec::with_capacity(types.len());
+            let mut saw_null = false;
+            let mut malformed = false;
+            for entry in types {
+                match entry.as_str() {
+                    Some("null") => saw_null = true,
+                    Some(other) => non_null.push(other),
+                    None => malformed = true,
+                }
+            }
+            if malformed {
+                warnings.push(ModelWarning::LossyEncode {
+                    field: format!("{path}.type"),
+                    detail: "type array contains a non-string entry; Gemini will reject".into(),
+                });
+                out.insert("type".into(), value.clone());
+                return;
+            }
+            match (non_null.as_slice(), saw_null) {
+                ([], false) => {
+                    warnings.push(ModelWarning::LossyEncode {
+                        field: format!("{path}.type"),
+                        detail: "empty `type` array; Gemini will reject".into(),
+                    });
+                    out.insert("type".into(), value.clone());
+                }
+                ([], true) => {
+                    // Degenerate input — a field whose only valid value
+                    // is `null` has no representation in Gemini's
+                    // OpenAPI 3.0 subset. Pass the original `type` key
+                    // through so Vertex's rejection identifies the
+                    // operator's actual field rather than a synthesized
+                    // typeless `nullable: true` substitute (which would
+                    // itself be invalid).
+                    warnings.push(ModelWarning::LossyEncode {
+                        field: format!("{path}.type"),
+                        detail: "type containing only `null` is degenerate; \
+                                 Gemini OpenAPI 3.0 subset has no representation"
+                            .into(),
+                    });
+                    out.insert("type".into(), value.clone());
+                }
+                ([single], saw_null) => {
+                    out.insert("type".into(), Value::String((*single).to_owned()));
+                    if saw_null {
+                        out.insert("nullable".into(), Value::Bool(true));
+                    }
+                }
+                ([first, rest @ ..], saw_null) => {
+                    let detail = if saw_null {
+                        format!(
+                            "Gemini does not accept multi-type unions; coerced to \
+                             nullable first scalar `{first}` (dropped: {rest:?})"
+                        )
+                    } else {
+                        format!(
+                            "Gemini does not accept multi-type unions; coerced to \
+                             first scalar `{first}` (dropped: {rest:?})"
+                        )
+                    };
+                    warnings.push(ModelWarning::LossyEncode {
+                        field: format!("{path}.type"),
+                        detail,
+                    });
+                    out.insert("type".into(), Value::String((*first).to_owned()));
+                    if saw_null {
+                        out.insert("nullable".into(), Value::Bool(true));
+                    }
+                }
+            }
+        }
+        _ => {
+            warnings.push(ModelWarning::LossyEncode {
+                field: format!("{path}.type"),
+                detail: "type field is neither a string nor an array; Gemini will reject".into(),
+            });
+            out.insert("type".into(), value.clone());
+        }
+    }
+}
+
+/// Recurse into a `properties` map — preserve user-named keys
+/// verbatim, walk each value as a schema.
+fn walk_properties(value: &Value, path: &str, warnings: &mut Vec<ModelWarning>) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let walked: Map<String, Value> = map
+        .iter()
+        .map(|(k, v)| {
+            let child_path = format!("{path}.properties.{k}");
+            (k.clone(), encode_input_schema(v, &child_path, warnings))
+        })
+        .collect();
+    Value::Object(walked)
+}
+
+/// Recurse into a `oneOf` / `anyOf` / `allOf` array — every element
+/// is itself a schema. The collapse rule has already declined (the
+/// caller is in the non-collapse branch), so this is a vanilla walk.
+fn walk_schema_array(
+    value: &Value,
+    path: &str,
+    key: &str,
+    warnings: &mut Vec<ModelWarning>,
+) -> Value {
+    let Value::Array(arr) = value else {
+        return value.clone();
+    };
+    let walked: Vec<Value> = arr
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let child_path = format!("{path}.{key}[{i}]");
+            encode_input_schema(v, &child_path, warnings)
+        })
+        .collect();
+    Value::Array(walked)
 }
 
 const fn debug_part_kind(part: &ContentPart) -> &'static str {

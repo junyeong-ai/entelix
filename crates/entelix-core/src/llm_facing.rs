@@ -286,10 +286,22 @@ impl LlmFacingSchema {
     /// vendor-relevant keys. The walk inlines `$ref`/`$defs`
     /// indirection so the resulting schema is self-contained — no
     /// dangling references, no draft-meta envelope.
+    ///
+    /// Self-referential `$ref` chains (`Inner` → `Inner`, or
+    /// `A` → `B` → `A`) cannot be expanded into a finite tree.
+    /// On cycle the recursion breaks at the offending node by
+    /// substituting an empty `{}` (accept-any) schema and
+    /// `tracing::warn!`s the cycle's def-name chain so operators
+    /// see the truncation. The accept-any substitute keeps the
+    /// surrounding shape valid for vendor consumption — the model
+    /// loses the inner recursion's structural detail (necessarily,
+    /// since cyclic types have no finite JSON Schema form), but
+    /// the schema as a whole stays well-formed.
     #[must_use]
     pub fn strip(schema: &Value) -> Value {
         let defs = collect_defs(schema);
-        strip_schema(schema, &defs)
+        let mut visited: Vec<String> = Vec::new();
+        strip_schema(schema, &defs, &mut visited)
     }
 }
 
@@ -311,7 +323,14 @@ fn collect_defs(schema: &Value) -> BTreeMap<String, Value> {
 /// Strip one schema node. Resolves `$ref` indirection up front, then
 /// dispatches each surviving key according to its [`AllowedKey`]
 /// classification.
-fn strip_schema(node: &Value, defs: &BTreeMap<String, Value>) -> Value {
+///
+/// `visited` is the stack of `$defs` / `definitions` names currently
+/// being expanded along this branch of the recursion. A `$ref` whose
+/// target name already sits on the stack is a cycle — without
+/// breaking the recursion the call stack-overflows on any
+/// self-referential type (`Box<Self>` in a Rust struct → schemars
+/// emits a `$ref` back into its own `$defs` body).
+fn strip_schema(node: &Value, defs: &BTreeMap<String, Value>, visited: &mut Vec<String>) -> Value {
     let Some(obj) = node.as_object() else {
         // Not an object (likely a boolean schema like
         // `additionalProperties: false` or an `items: true` shorthand)
@@ -321,13 +340,30 @@ fn strip_schema(node: &Value, defs: &BTreeMap<String, Value>) -> Value {
 
     // `$ref` short-circuits — replace the whole node with the
     // stripped definition body. Eliminates `$defs` indirection.
+    // Cyclic chains break to an accept-any `{}` substitute so
+    // self-referential types do not stack-overflow the encoder.
     if let Some(Value::String(reference)) = obj.get("$ref")
         && let Some(name) = reference
             .strip_prefix("#/$defs/")
             .or_else(|| reference.strip_prefix("#/definitions/"))
         && let Some(target) = defs.get(name)
     {
-        return strip_schema(target, defs);
+        if visited.iter().any(|seen| seen == name) {
+            let cycle_chain: Vec<&str> = visited
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(name))
+                .collect();
+            tracing::warn!(
+                cycle = ?cycle_chain,
+                "LlmFacingSchema::strip broke a $ref cycle — emitting accept-any substitute"
+            );
+            return Value::Object(Map::new());
+        }
+        visited.push(name.to_owned());
+        let stripped = strip_schema(target, defs, visited);
+        visited.pop();
+        return stripped;
     }
 
     let mut out = Map::new();
@@ -351,15 +387,16 @@ fn strip_schema(node: &Value, defs: &BTreeMap<String, Value>) -> Value {
                 // may be a boolean. Dispatch per shape.
                 let stripped = match value {
                     Value::Array(arr) => {
-                        Value::Array(arr.iter().map(|v| strip_schema(v, defs)).collect())
+                        Value::Array(arr.iter().map(|v| strip_schema(v, defs, visited)).collect())
                     }
-                    other => strip_schema(other, defs),
+                    other => strip_schema(other, defs, visited),
                 };
                 out.insert(key.clone(), stripped);
             }
             AllowedKey::SchemaArray => {
                 if let Value::Array(arr) = value {
-                    let stripped: Vec<Value> = arr.iter().map(|v| strip_schema(v, defs)).collect();
+                    let stripped: Vec<Value> =
+                        arr.iter().map(|v| strip_schema(v, defs, visited)).collect();
                     out.insert(key.clone(), Value::Array(stripped));
                 } else {
                     // Malformed — keep the original; the vendor will
@@ -373,7 +410,7 @@ fn strip_schema(node: &Value, defs: &BTreeMap<String, Value>) -> Value {
                 if let Value::Object(map) = value {
                     let stripped: Map<String, Value> = map
                         .iter()
-                        .map(|(k, v)| (k.clone(), strip_schema(v, defs)))
+                        .map(|(k, v)| (k.clone(), strip_schema(v, defs, visited)))
                         .collect();
                     out.insert(key.clone(), Value::Object(stripped));
                 } else {
@@ -463,5 +500,102 @@ mod tests {
         });
         let stripped = LlmFacingSchema::strip(&raw);
         assert_eq!(stripped["format"], "date-time");
+    }
+
+    #[test]
+    fn strip_breaks_self_referential_ref_cycle() {
+        // `Tree { children: Vec<Tree> }` — schemars emits a `$ref`
+        // pointing back into `Tree`'s own `$defs` body. Without
+        // cycle detection the inliner stack-overflows on this
+        // shape, which would be a DoS surface for operator-supplied
+        // schemas.
+        let raw = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Tree",
+            "type": "object",
+            "properties": {
+                "value": {"type": "string"},
+                "children": {
+                    "type": "array",
+                    "items": {"$ref": "#/$defs/Tree"}
+                }
+            },
+            "$defs": {
+                "Tree": {
+                    "type": "object",
+                    "properties": {
+                        "value": {"type": "string"},
+                        "children": {
+                            "type": "array",
+                            "items": {"$ref": "#/$defs/Tree"}
+                        }
+                    }
+                }
+            }
+        });
+        let stripped = LlmFacingSchema::strip(&raw);
+        // Convention (matches ajv, json-ref-resolver, etc.): the
+        // first expansion of a `$ref` along a recursion branch is
+        // performed; the *second* hit on the same name breaks the
+        // cycle. So `Tree.children.items` expands once into the
+        // Tree body, and the next `Tree.children.items` inside
+        // that expansion is the accept-any substitute.
+        assert_eq!(stripped["type"], "object");
+        assert_eq!(stripped["properties"]["value"]["type"], "string");
+        let one_level_deep = &stripped["properties"]["children"]["items"];
+        assert_eq!(one_level_deep["type"], "object");
+        assert_eq!(one_level_deep["properties"]["value"]["type"], "string");
+        let cycle_break = &one_level_deep["properties"]["children"]["items"];
+        assert_eq!(cycle_break, &json!({}));
+    }
+
+    #[test]
+    fn strip_breaks_mutually_recursive_ref_cycle() {
+        // `A { b: B }` and `B { a: A }` — alternating `$ref`s. The
+        // visited stack must catch the cycle at the second hop back
+        // to A, not just direct self-references.
+        let raw = json!({
+            "type": "object",
+            "properties": {"root": {"$ref": "#/$defs/A"}},
+            "$defs": {
+                "A": {
+                    "type": "object",
+                    "properties": {"b": {"$ref": "#/$defs/B"}}
+                },
+                "B": {
+                    "type": "object",
+                    "properties": {"a": {"$ref": "#/$defs/A"}}
+                }
+            }
+        });
+        let stripped = LlmFacingSchema::strip(&raw);
+        let root = &stripped["properties"]["root"];
+        assert_eq!(root["type"], "object");
+        // root.b expanded to B; B.a hits the cycle → accept-any.
+        let cycle_break = &root["properties"]["b"]["properties"]["a"];
+        assert_eq!(cycle_break, &json!({}));
+    }
+
+    #[test]
+    fn strip_inlines_shared_non_cyclic_ref_at_every_usage() {
+        // `Outer { x: Shared, y: Shared }` — `Shared` referenced
+        // twice but never recursively. Both usages must inline
+        // independently; the visited stack must `pop` after `x` so
+        // `y` can re-enter `Shared`.
+        let raw = json!({
+            "type": "object",
+            "properties": {
+                "x": {"$ref": "#/$defs/Shared"},
+                "y": {"$ref": "#/$defs/Shared"}
+            },
+            "$defs": {
+                "Shared": {"type": "string", "description": "shared scalar"}
+            }
+        });
+        let stripped = LlmFacingSchema::strip(&raw);
+        assert_eq!(stripped["properties"]["x"]["type"], "string");
+        assert_eq!(stripped["properties"]["x"]["description"], "shared scalar");
+        assert_eq!(stripped["properties"]["y"]["type"], "string");
+        assert_eq!(stripped["properties"]["y"]["description"], "shared scalar");
     }
 }

@@ -9,6 +9,73 @@ Workspace releases ship in lockstep — every member crate carries the
 same version. Annotated git tags (`vX.Y.Z`) point at the release
 commit and mirror the headline summary of each entry below.
 
+## [0.5.5] — 2026-05-18
+
+### Fixed
+- `GeminiCodec` now translates JSON Schema 2020-12 keywords that
+  Gemini's protobuf schema rejects into the OpenAPI 3.0 subset
+  dialect Gemini accepts, on every `functionDeclarations[].parameters`
+  payload the codec emits:
+  - `type: [T, "null"]` (the nullable-array form `schemars 1.x`
+    produces for `Option<T>`) → `type: T` plus a sibling
+    `nullable: true`. Without this Vertex returns
+    `400 Unknown name "type" … Proto field is not repeating,
+    cannot start list` and every tool with an optional field
+    becomes uncallable.
+  - `oneOf` / `anyOf` of `{const: X}` alternatives (the shape
+    `schemars 1.x` produces for Rust `enum` variants — bare
+    `{const}` for undocumented variants and `{const, description,
+    type}` for variants with doc comments, the dominant shape in
+    production) → a single schema with `type` + `enum`. Per-variant
+    `description` keys fold into the parent's `description` as a
+    Markdown bullet list (`Values:\n- \`X\`: <desc>`) so the model
+    keeps the per-value documentation `schemars` derived from each
+    variant's doc comment. Mixed-type or non-scalar consts,
+    struct-variant alternatives (any unrecognised key like
+    `properties`), and disjunctions on parents already carrying
+    structural object-shape keys decline collapse so the operator's
+    intent reaches the vendor unaltered.
+  - Standalone `{const: X}` literals at any schema-walk position
+    (the shape `schemars 1.x` produces for the discriminator
+    property of an internally-tagged enum,
+    `#[serde(tag = "kind")] enum E { A {…}, B {…} }`, where each
+    variant's `kind` field becomes a `{type:"string", const:"a"}`
+    standalone literal) → `{type: <sibling-or-inferred>, enum:
+    [const_value]}`. Single-value `enum` is JSON Schema's lossless
+    equivalent of `const` and the form Gemini's protobuf schema
+    accepts. Sibling `type` inconsistent with the const's inferred
+    scalar type coerces to the inferred type with `LossyEncode`
+    rather than silently overriding the operator's input.
+  Inputs Gemini cannot represent (`type: ["null"]`, multi-type
+  unions, alternative `type` inconsistent with its `const`) surface
+  through `ModelWarning::LossyEncode` instead of being silently
+  coerced. The translation is vendor-specific by design —
+  `OpenAiChatCodec`, `OpenAiResponsesCodec`,
+  `AnthropicMessagesCodec`, and `BedrockConverseCodec` keep
+  accepting JSON Schema 2020-12 forms natively (regression-locked
+  on each codec's tool-emit path).
+- Operator-supplied `response_format.json_schema.schema` now flows
+  through `LlmFacingSchema::strip` in every codec
+  (`AnthropicMessagesCodec`, `BedrockConverseCodec`, `GeminiCodec`,
+  `OpenAiChatCodec`, `OpenAiResponsesCodec`) on both Native and Tool
+  paths — there is no `SchemaToolAdapter`-equivalent for
+  `ResponseFormat`, so the codec is the only boundary that can
+  enforce envelope removal on this path. `ToolKind::Function::input_schema`
+  continues to strip at `SchemaToolAdapter::new` (the canonical
+  registration path); operators constructing `ToolSpec::function`
+  directly with raw `schemars::schema_for!` output should run
+  `LlmFacingSchema::strip` themselves or use the adapter.
+- `LlmFacingSchema::strip` no longer stack-overflows on
+  self-referential `$ref` chains. Recursive Rust types
+  (`struct Tree { children: Vec<Tree> }`, AST nodes, ontology
+  graphs) generate schemars output where `$defs` body re-references
+  itself. The inliner now tracks a visited-name stack along the
+  recursion branch; a second hit on the same `$defs` name breaks
+  the cycle by substituting an accept-any `{}` schema and
+  `tracing::warn!`-s the cycle chain. Non-cyclic shared refs (one
+  `$def` referenced from multiple sites with no recursion through
+  it) continue to inline at every usage.
+
 ## [0.5.4] — 2026-05-13
 
 ### Changed

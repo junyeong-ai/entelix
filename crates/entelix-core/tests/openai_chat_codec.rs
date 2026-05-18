@@ -125,6 +125,104 @@ fn encode_tools_and_tool_choice() {
 }
 
 #[test]
+fn encode_tools_preserves_nullable_array_type_natively() {
+    // JSON Schema 2020-12 `type: [T, "null"]` is the native nullable
+    // shape for OpenAI's tool parameter schema — the codec passes it
+    // through verbatim. The Gemini-codec sibling rewrites it to
+    // OpenAPI 3.0 `nullable: true`; OpenAI must NOT inherit that
+    // dialect translation.
+    let codec = OpenAiChatCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": { "kind": { "type": ["string", "null"] } }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let params = &body["tools"][0]["function"]["parameters"];
+    assert_eq!(
+        params["properties"]["kind"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(params["properties"]["kind"].get("nullable").is_none());
+}
+
+#[test]
+fn structured_output_strips_envelope_keys_from_response_format() {
+    // Operator-supplied `response_format.json_schema.schema` flows
+    // through `LlmFacingSchema::strip` so envelope-meta keys
+    // (`$schema`, `title`, `$defs`) never leak onto the wire —
+    // parity with how `SchemaToolAdapter` pre-strips registered
+    // tool input_schemas.
+    use entelix_core::ir::{JsonSchemaSpec, OutputStrategy, ResponseFormat};
+    let codec = OpenAiChatCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("emit")],
+        response_format: Some(ResponseFormat {
+            strategy: OutputStrategy::Native,
+            json_schema: JsonSchemaSpec {
+                name: "Out".into(),
+                schema: json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Out",
+                    "type": "object",
+                    "properties": { "x": { "type": "string" } },
+                    "required": ["x"]
+                }),
+            },
+            strict: true,
+        }),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    assert!(schema.get("$schema").is_none());
+    assert!(schema.get("title").is_none());
+    assert_eq!(schema["properties"]["x"]["type"], "string");
+}
+
+#[test]
+fn encode_tools_preserves_one_of_const_disjunction_natively() {
+    // `oneOf: [{const}, …]` is the native shape `schemars` emits for
+    // Rust enum variants. OpenAI accepts it verbatim; the Gemini
+    // codec collapses it to `type + enum`. OpenAI must NOT inherit
+    // that dialect translation.
+    let codec = OpenAiChatCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "oneOf": [{ "const": "draft" }, { "const": "published" }]
+                    }
+                }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let status = &body["tools"][0]["function"]["parameters"]["properties"]["status"];
+    assert!(status["oneOf"].is_array());
+    assert_eq!(status["oneOf"][0]["const"], "draft");
+    assert!(status.get("enum").is_none());
+}
+
+#[test]
 fn encode_user_image_yields_array_content_with_image_url() {
     let codec = OpenAiChatCodec::new();
     let req = ModelRequest {

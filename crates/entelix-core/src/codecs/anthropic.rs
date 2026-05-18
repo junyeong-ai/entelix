@@ -348,6 +348,12 @@ fn encode_anthropic_structured_output(
     body: &mut Map<String, Value>,
     warnings: &mut Vec<ModelWarning>,
 ) -> Result<()> {
+    // Operator-supplied `response_format` schemas route through the
+    // same envelope strip every advertised tool receives via
+    // `SchemaToolAdapter` — both Native (`output_config.format.schema`)
+    // and Tool (`tools[0].input_schema`) paths consume the
+    // pre-stripped form.
+    let stripped = crate::LlmFacingSchema::strip(&format.json_schema.schema);
     let strategy = resolve_output_strategy(format.strategy, model);
     match strategy {
         OutputStrategy::Native => {
@@ -360,7 +366,7 @@ fn encode_anthropic_structured_output(
                 json!({
                     "format": {
                         "type": "json_schema",
-                        "schema": format.json_schema.schema.clone(),
+                        "schema": stripped,
                     }
                 }),
             );
@@ -389,7 +395,7 @@ fn encode_anthropic_structured_output(
                 "description": format!(
                     "Emit the response as a JSON object matching the {tool_name} schema."
                 ),
-                "input_schema": format.json_schema.schema.clone(),
+                "input_schema": stripped,
             });
             // Prepend the structured-output tool so the model sees
             // it first. Operator tools survive; the new

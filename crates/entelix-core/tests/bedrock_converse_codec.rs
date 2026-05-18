@@ -139,6 +139,108 @@ fn encode_tools_emits_toolspec_array() {
     assert!(body["toolConfig"]["toolChoice"]["any"].is_object());
 }
 
+#[test]
+fn encode_tools_preserves_nullable_array_type_natively() {
+    // Bedrock Converse routes Anthropic-on-Bedrock with the same
+    // JSON Schema 2020-12 dialect Anthropic itself accepts —
+    // `type: [T, "null"]` is the native nullable shape. The Gemini
+    // codec rewrites this to `nullable: true`; Bedrock must NOT
+    // inherit that translation.
+    let codec = BedrockConverseCodec::new();
+    let req = ModelRequest {
+        model: "m".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": { "kind": { "type": ["string", "null"] } }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"];
+    assert_eq!(
+        schema["properties"]["kind"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(schema["properties"]["kind"].get("nullable").is_none());
+}
+
+#[test]
+fn structured_output_strips_envelope_keys_from_response_format() {
+    // Operator-supplied `response_format.json_schema.schema` flows
+    // through `LlmFacingSchema::strip` so envelope-meta keys never
+    // leak onto the wire — parity with `SchemaToolAdapter` pre-strip
+    // on registered tools. Bedrock routes Anthropic structured output
+    // through `additionalModelRequestFields.output_config`.
+    use entelix_core::ir::{JsonSchemaSpec, OutputStrategy, ResponseFormat};
+    let codec = BedrockConverseCodec::new();
+    let req = ModelRequest {
+        model: "anthropic.claude-opus-4-7-v1:0".into(),
+        messages: vec![Message::user("emit")],
+        response_format: Some(ResponseFormat {
+            strategy: OutputStrategy::Native,
+            json_schema: JsonSchemaSpec {
+                name: "Out".into(),
+                schema: json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Out",
+                    "type": "object",
+                    "properties": { "x": { "type": "string" } },
+                    "required": ["x"]
+                }),
+            },
+            strict: true,
+        }),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["additionalModelRequestFields"]["output_config"]["format"]["schema"];
+    assert!(schema.get("$schema").is_none());
+    assert!(schema.get("title").is_none());
+    assert_eq!(schema["properties"]["x"]["type"], "string");
+}
+
+#[test]
+fn encode_tools_preserves_one_of_const_disjunction_natively() {
+    // Documented Rust enum shape from `schemars 1.x`:
+    // `oneOf: [{const, description, type}, …]`. Bedrock Converse
+    // accepts it verbatim; the Gemini codec collapses to `type+enum`
+    // and folds the descriptions. Bedrock must NOT inherit that.
+    let codec = BedrockConverseCodec::new();
+    let req = ModelRequest {
+        model: "m".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "oneOf": [
+                            { "const": "semantic", "description": "embeddings", "type": "string" },
+                            { "const": "keyword", "description": "literal", "type": "string" }
+                        ]
+                    }
+                }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let mode =
+        &body["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]["properties"]["mode"];
+    assert!(mode["oneOf"].is_array());
+    assert_eq!(mode["oneOf"][0]["const"], "semantic");
+    assert!(mode.get("enum").is_none());
+}
+
 // ── decode ─────────────────────────────────────────────────────────────────
 
 #[test]

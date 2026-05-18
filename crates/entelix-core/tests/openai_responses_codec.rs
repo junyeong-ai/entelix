@@ -130,6 +130,106 @@ fn encode_tools_emits_top_level_function_array() {
 }
 
 #[test]
+fn encode_tools_preserves_nullable_array_type_natively() {
+    // JSON Schema 2020-12 `type: [T, "null"]` is the native nullable
+    // shape for OpenAI Responses tool parameters — the codec passes
+    // it through verbatim. The Gemini-codec sibling rewrites it to
+    // OpenAPI 3.0 `nullable: true`; OpenAI must NOT inherit that
+    // dialect translation.
+    let codec = OpenAiResponsesCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": { "kind": { "type": ["string", "null"] } }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let params = &body["tools"][0]["parameters"];
+    assert_eq!(
+        params["properties"]["kind"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(params["properties"]["kind"].get("nullable").is_none());
+}
+
+#[test]
+fn structured_output_strips_envelope_keys_from_response_format() {
+    // Operator-supplied `response_format.json_schema.schema` flows
+    // through `LlmFacingSchema::strip` so envelope-meta keys never
+    // leak onto the wire — parity with `SchemaToolAdapter` pre-strip
+    // on registered tools.
+    use entelix_core::ir::{JsonSchemaSpec, OutputStrategy, ResponseFormat};
+    let codec = OpenAiResponsesCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("emit")],
+        response_format: Some(ResponseFormat {
+            strategy: OutputStrategy::Native,
+            json_schema: JsonSchemaSpec {
+                name: "Out".into(),
+                schema: json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Out",
+                    "type": "object",
+                    "properties": { "x": { "type": "string" } },
+                    "required": ["x"]
+                }),
+            },
+            strict: true,
+        }),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["text"]["format"]["schema"];
+    assert!(schema.get("$schema").is_none());
+    assert!(schema.get("title").is_none());
+    assert_eq!(schema["properties"]["x"]["type"], "string");
+}
+
+#[test]
+fn encode_tools_preserves_one_of_const_disjunction_natively() {
+    // Documented Rust enum shape from `schemars 1.x`:
+    // `oneOf: [{const, description, type}, …]`. OpenAI Responses
+    // accepts it verbatim; the Gemini codec collapses to `type+enum`
+    // and folds the descriptions. OpenAI must NOT inherit that.
+    let codec = OpenAiResponsesCodec::new();
+    let req = ModelRequest {
+        model: "gpt-4.1".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "oneOf": [
+                            { "const": "semantic", "description": "embeddings", "type": "string" },
+                            { "const": "keyword", "description": "literal", "type": "string" }
+                        ]
+                    }
+                }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let mode = &body["tools"][0]["parameters"]["properties"]["mode"];
+    assert!(mode["oneOf"].is_array());
+    assert_eq!(mode["oneOf"][0]["const"], "semantic");
+    assert!(mode.get("enum").is_none());
+}
+
+#[test]
 fn encode_streaming_marks_request() {
     let codec = OpenAiResponsesCodec::new();
     let req = ModelRequest {

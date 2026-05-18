@@ -293,6 +293,12 @@ fn encode_openai_chat_structured_output(
     body: &mut Map<String, Value>,
     warnings: &mut Vec<ModelWarning>,
 ) -> Result<()> {
+    // Operator-supplied `response_format` schemas route through the
+    // same envelope strip every advertised tool receives via
+    // `SchemaToolAdapter` — both Native (`response_format.json_schema`)
+    // and Tool (`tools[0].function.parameters`) paths consume the
+    // pre-stripped form.
+    let stripped = crate::LlmFacingSchema::strip(&format.json_schema.schema);
     let strategy = match format.strategy {
         OutputStrategy::Auto | OutputStrategy::Native => OutputStrategy::Native,
         explicit => explicit,
@@ -311,7 +317,7 @@ fn encode_openai_chat_structured_output(
                     "type": "json_schema",
                     "json_schema": {
                         "name": format.json_schema.name,
-                        "schema": format.json_schema.schema,
+                        "schema": stripped,
                         "strict": format.strict,
                     }
                 }),
@@ -326,7 +332,7 @@ fn encode_openai_chat_structured_output(
                     "description": format!(
                         "Emit the response as a JSON object matching the {tool_name} schema."
                     ),
-                    "parameters": format.json_schema.schema.clone(),
+                    "parameters": stripped,
                     "strict": format.strict,
                 }
             });

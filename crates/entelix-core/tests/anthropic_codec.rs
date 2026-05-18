@@ -306,6 +306,105 @@ fn encode_tools_with_choice_required() {
 }
 
 #[test]
+fn encode_tools_preserves_nullable_array_type_natively() {
+    // JSON Schema 2020-12 `type: [T, "null"]` is the native nullable
+    // shape for Anthropic's `input_schema` — the codec passes it
+    // through verbatim. The Gemini codec rewrites it to OpenAPI 3.0
+    // `nullable: true`; Anthropic must NOT inherit that translation.
+    let codec = AnthropicMessagesCodec::new();
+    let req = ModelRequest {
+        model: "claude-opus-4-7".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": { "kind": { "type": ["string", "null"] } }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        max_tokens: Some(1024),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["tools"][0]["input_schema"];
+    assert_eq!(
+        schema["properties"]["kind"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(schema["properties"]["kind"].get("nullable").is_none());
+}
+
+#[test]
+fn structured_output_strips_envelope_keys_from_response_format() {
+    // Operator-supplied `response_format.json_schema.schema` flows
+    // through `LlmFacingSchema::strip` so envelope-meta keys never
+    // leak onto the wire — parity with `SchemaToolAdapter` pre-strip
+    // on registered tools.
+    use entelix_core::ir::{JsonSchemaSpec, OutputStrategy, ResponseFormat};
+    let codec = AnthropicMessagesCodec::new();
+    let req = ModelRequest {
+        model: "claude-opus-4-7".into(),
+        messages: vec![Message::user("emit")],
+        max_tokens: Some(1024),
+        response_format: Some(ResponseFormat {
+            strategy: OutputStrategy::Native,
+            json_schema: JsonSchemaSpec {
+                name: "Out".into(),
+                schema: json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "Out",
+                    "type": "object",
+                    "properties": { "x": { "type": "string" } },
+                    "required": ["x"]
+                }),
+            },
+            strict: true,
+        }),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let schema = &body["output_config"]["format"]["schema"];
+    assert!(schema.get("$schema").is_none());
+    assert!(schema.get("title").is_none());
+    assert_eq!(schema["properties"]["x"]["type"], "string");
+}
+
+#[test]
+fn encode_tools_preserves_one_of_const_disjunction_natively() {
+    // `oneOf: [{const}, …]` is the native shape `schemars` emits for
+    // Rust enum variants. Anthropic accepts it verbatim; the Gemini
+    // codec collapses it to `type + enum`. Anthropic must NOT
+    // inherit that translation.
+    let codec = AnthropicMessagesCodec::new();
+    let req = ModelRequest {
+        model: "claude-opus-4-7".into(),
+        messages: vec![Message::user("calc")],
+        tools: std::sync::Arc::from([ToolSpec::function(
+            "t",
+            "desc",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "oneOf": [{ "const": "draft" }, { "const": "published" }]
+                    }
+                }
+            }),
+        )]),
+        tool_choice: ToolChoice::Required,
+        max_tokens: Some(1024),
+        ..ModelRequest::default()
+    };
+    let body = parse(&codec.encode(&req).unwrap().body);
+    let status = &body["tools"][0]["input_schema"]["properties"]["status"];
+    assert!(status["oneOf"].is_array());
+    assert_eq!(status["oneOf"][0]["const"], "draft");
+    assert!(status.get("enum").is_none());
+}
+
+#[test]
 fn encode_tool_choice_specific_includes_name() {
     let codec = AnthropicMessagesCodec::new();
     let req = ModelRequest {

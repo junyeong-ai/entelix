@@ -147,5 +147,14 @@ jobs:
             xtask -> target
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-public-api
+          # cargo-public-api ships no prebuilt binaries (source-only via
+          # crates.io), so taiki-e's binstall fallback emits a noisy
+          # "does not support prebuilt binaries" annotation on every run
+          # before silently falling through to `cargo install`. Pinning
+          # `fallback: cargo-install` skips the binstall probe entirely
+          # and uses `cargo install --locked` directly — same end state,
+          # no spurious annotation. Version pin keeps Swatinem rust-cache
+          # hits on the built binary across runs.
+          tool: cargo-public-api@0.51.0
+          fallback: cargo-install
       - run: cargo xtask public-api

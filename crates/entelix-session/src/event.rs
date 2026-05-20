@@ -139,12 +139,29 @@ pub enum GraphEvent {
     /// HITL pause point — the runtime asked the host application for
     /// input. The matching resume signal lands in
     /// `entelix_graph::Command` outside the audit log; this event
-    /// records that the pause happened and what was visible to the
-    /// human at the time.
+    /// records that the pause happened, the typed reason, and what
+    /// was visible to the human at the time.
     Interrupt {
+        /// Typed pause reason — `Custom` for operator-defined
+        /// pauses, `ApprovalPending { tool_use_id }` for tool-
+        /// approval pauses raised by `ApprovalLayer`,
+        /// `ScheduledPause { phase, node }` for the graph's
+        /// `interrupt_before` / `interrupt_after` schedules. Audit
+        /// consumers split compliance-reportable HITL approvals
+        /// from scheduled pauses without parsing the free-form
+        /// payload.
+        ///
+        /// The field is named `interruption_kind` (not `kind`)
+        /// because the surrounding `#[serde(tag = "kind")]` already
+        /// consumes `kind` as the variant discriminator — same
+        /// reason the parallel `GraphEvent::ToolErrorTerminal::
+        /// error_kind` field is renamed.
+        interruption_kind: entelix_core::InterruptionKind,
         /// Operator-supplied payload describing the pause point.
         /// Free-form JSON so the agent recipe owns the schema; the
-        /// audit log just persists it.
+        /// audit log just persists it. `Value::Null` for typed
+        /// `interruption_kind`s that carry their own structured
+        /// detail.
         payload: serde_json::Value,
         /// Wall-clock time the event was appended.
         timestamp: DateTime<Utc>,
@@ -239,6 +256,28 @@ pub enum GraphEvent {
         /// Wall-clock time the event was appended.
         timestamp: DateTime<Utc>,
     },
+    /// A classified tool-dispatch failure was escalated to terminal
+    /// by [`entelix_core::tools::ToolErrorPolicyLayer`]. The reasoning
+    /// loop returns `Error::ToolErrorTerminal` to the caller without
+    /// consulting the model — distinct from the matching `ToolResult
+    /// { is_error: true }` event (which records the tool's *response*)
+    /// because the loop-termination decision is a separate
+    /// observability fact dashboards need to split from generic
+    /// retry-loop exhaustion.
+    ToolErrorTerminal {
+        /// Classified `ToolErrorKind` (`"auth"`, `"quota"`,
+        /// `"permanent"`, ...) that matched the active
+        /// `ToolErrorPolicy::terminate_on` set.
+        ///
+        /// The field is named `error_kind` (not `kind`) because the
+        /// surrounding `#[serde(tag = "kind")]` already consumes
+        /// `kind` as the variant discriminator.
+        error_kind: entelix_core::ToolErrorKind,
+        /// Dispatched tool's name.
+        tool_name: String,
+        /// Wall-clock time the event was appended.
+        timestamp: DateTime<Utc>,
+    },
     /// A failure surfaced from the model / tool / graph runtime.
     /// Errors that the agent recovers from internally are still
     /// recorded so post-mortems see the full picture.
@@ -277,6 +316,7 @@ impl GraphEvent {
             | Self::MemoryRecall { timestamp, .. }
             | Self::UsageLimitExceeded { timestamp, .. }
             | Self::ContextCompacted { timestamp, .. }
+            | Self::ToolErrorTerminal { timestamp, .. }
             | Self::Error { timestamp, .. } => timestamp,
         }
     }

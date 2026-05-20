@@ -99,6 +99,7 @@ pub use tokens::{
     ByteCountTokenCounter, Resolution as TokenCounterResolution, TokenCounter, TokenCounterRegistry,
 };
 pub use tools::{
-    CurrentToolInvocation, Tool, ToolErrorKind, ToolProgress, ToolProgressSink,
-    ToolProgressSinkHandle, ToolProgressStatus, ToolRegistry,
+    CurrentToolInvocation, Tool, ToolErrorKind, ToolErrorKindSet, ToolErrorPolicy,
+    ToolErrorPolicyLayer, ToolProgress, ToolProgressSink, ToolProgressSinkHandle,
+    ToolProgressStatus, ToolRegistry,
 };

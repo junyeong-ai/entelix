@@ -581,6 +581,11 @@ fn clone_error(e: &Error) -> Error {
             hint: hint.clone(),
             attempt: *attempt,
         },
+        Error::ToolErrorTerminal {
+            kind,
+            tool_name,
+            source,
+        } => Error::tool_error_terminal(*kind, tool_name.clone(), clone_error(source)),
     }
 }
 

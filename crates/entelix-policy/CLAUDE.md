@@ -12,6 +12,8 @@ Multi-tenant operational primitives. Composes through `tower::Layer<S>` over `en
 - **`PolicyRegistry`** — `DashMap<TenantId, Arc<TenantPolicy>>` + `Arc<RwLock<Arc<TenantPolicy>>>` fallback. `register(tenant, policy)` / `replace_fallback(policy)` for whole-policy swaps; `mutate_fallback(|p| -> TenantPolicy)` / `mutate_tenant(tid, |p| -> TenantPolicy)` for atomic partial updates — the closure receives the current policy by reference and returns the next one, the registry installs it in a single shard-locked step so concurrent mutations on the same tenant cannot lose updates. Closures run under the slot's write lock; perform any I/O *before* calling.
 - **`PolicyLayer`** — `tower::Layer` (`NAME = "policy"`, impls `NamedLayer`) that wraps both `Service<ModelInvocation>` (request scrub + response scrub + cost) AND `Service<ToolInvocation>` (input scrub + output scrub). One layer instance, two service shapes.
 
+`entelix-core::ToolErrorPolicy` + `ToolErrorPolicyLayer` is a sibling concern (reasoning-loop termination on classified tool failures) currently composed directly onto `ToolRegistry`. Per-tenant termination would integrate as a future `TenantPolicy::with_tool_error_policy(.)` field; the layer is `Copy` (backed by a `u16` `ToolErrorKindSet`) so hot-swap through `PolicyRegistry::mutate_tenant` is straightforward.
+
 ## Crate-local rules
 
 - **Cost emission is transactional — `Ok` branch only.** `gen_ai.usage.cost` / `gen_ai.tool.cost` / `gen_ai.embedding.cost` never appear on the error branch (invariant 12). Mirror coverage exists in `entelix-otel`'s `OtelLayer` and `entelix-memory`'s `MeteredEmbedder`.

@@ -221,6 +221,13 @@ impl LlmRenderable<String> for Error {
             // loop catches the variant before LLM emission in normal
             // flow; this branch covers leaks past the loop boundary.
             Self::ModelRetry { hint, .. } => hint.as_inner().clone(),
+            // Terminal-routed tool failures should not reach the
+            // model in the first place — the reasoning loop catches
+            // them and returns to the caller. This arm covers leaks
+            // past the loop boundary; delegate to the inner source
+            // so the rendering matches what the underlying error
+            // would have produced (the routing flag is operator-only).
+            Self::ToolErrorTerminal { source, .. } => source.render_for_llm(),
         }
     }
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use entelix_core::{AuditSink, ThreadKey};
+use entelix_core::{AuditSink, InterruptionKind, ThreadKey, ToolErrorKind};
 
 use crate::event::GraphEvent;
 use crate::log::SessionLog;
@@ -102,6 +102,18 @@ impl AuditSink for SessionAuditSink {
         );
     }
 
+    fn record_interrupted(&self, kind: &InterruptionKind, payload: &serde_json::Value) {
+        spawn_append(
+            Arc::clone(&self.log),
+            self.key.clone(),
+            GraphEvent::Interrupt {
+                interruption_kind: kind.clone(),
+                payload: payload.clone(),
+                timestamp: Utc::now(),
+            },
+        );
+    }
+
     fn record_resumed(&self, from_checkpoint: &str) {
         spawn_append(
             Arc::clone(&self.log),
@@ -144,6 +156,18 @@ impl AuditSink for SessionAuditSink {
             GraphEvent::ContextCompacted {
                 dropped_chars,
                 retained_chars,
+                timestamp: Utc::now(),
+            },
+        );
+    }
+
+    fn record_tool_error_terminal(&self, kind: ToolErrorKind, tool_name: &str) {
+        spawn_append(
+            Arc::clone(&self.log),
+            self.key.clone(),
+            GraphEvent::ToolErrorTerminal {
+                error_kind: kind,
+                tool_name: tool_name.to_owned(),
                 timestamp: Utc::now(),
             },
         );

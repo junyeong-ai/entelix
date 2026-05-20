@@ -36,6 +36,13 @@ impl AuditSink for CapturingAuditSink {
     fn record_agent_handoff(&self, _from: Option<&str>, _to: &str) {
         *self.other_calls.lock() += 1;
     }
+    fn record_interrupted(
+        &self,
+        _kind: &entelix_core::InterruptionKind,
+        _payload: &serde_json::Value,
+    ) {
+        *self.other_calls.lock() += 1;
+    }
     fn record_resumed(&self, _from_checkpoint: &str) {
         *self.other_calls.lock() += 1;
     }
@@ -47,6 +54,10 @@ impl AuditSink for CapturingAuditSink {
     }
 
     fn record_context_compacted(&self, _dropped_chars: usize, _retained_chars: usize) {}
+
+    fn record_tool_error_terminal(&self, _kind: entelix_core::ToolErrorKind, _tool_name: &str) {
+        *self.other_calls.lock() += 1;
+    }
 }
 
 struct TwoRequestRunnable;

@@ -149,6 +149,32 @@ pub enum Error {
     /// to know which numeric type to read.
     #[error("{0}")]
     UsageLimitExceeded(crate::run_budget::UsageLimitBreach),
+
+    /// A classified tool-dispatch failure was escalated to terminal
+    /// by [`crate::tools::ToolErrorPolicyLayer`]. The reasoning loop
+    /// catches this variant on the same code path as
+    /// [`Self::Interrupted`] — propagate to the caller without
+    /// re-prompting the model. The terminal routing decision is
+    /// orthogonal to wire identity: [`Self::envelope`] delegates to
+    /// the inner source, so dashboards keying off `wire_code` see
+    /// the underlying category (`"upstream_unauthorized"` for
+    /// [`crate::tools::ToolErrorKind::Auth`], etc.) and the
+    /// "terminal" classification surfaces on a separate axis
+    /// (`AgentEvent::Failed::kind`).
+    #[error("tool {tool_name} terminal ({kind}): {source}")]
+    ToolErrorTerminal {
+        /// Classified category of the underlying failure
+        /// (`ToolErrorKind::classify(&source)` at the wrap site).
+        kind: crate::tools::ToolErrorKind,
+        /// Name of the dispatched tool that produced the failure.
+        tool_name: String,
+        /// The original error preserved for operator diagnostics.
+        /// Walked via [`std::error::Error::source`] / `{:?}`. The
+        /// LLM-facing channel never sees this — `for_llm` strips
+        /// source chains per invariant 16.
+        #[source]
+        source: Box<Self>,
+    },
 }
 
 impl Error {
@@ -381,6 +407,15 @@ impl Error {
     /// through `provider_status` for operators that want the exact
     /// signal.
     pub fn envelope(&self) -> ErrorEnvelope {
+        // ToolErrorTerminal is a routing-decision wrapper, not a
+        // distinct wire category — the inner source's envelope is
+        // the authoritative wire shape. Dashboards keying off
+        // `wire_code` see `"upstream_unauthorized"` for an Auth
+        // failure regardless of whether it terminated the loop;
+        // the terminal flag rides on `AgentEvent::Failed::kind`.
+        if let Self::ToolErrorTerminal { source, .. } = self {
+            return source.envelope();
+        }
         let (wire_code, wire_class) = self.wire_signal();
         let (retry_after_secs, provider_status) = match self {
             Self::Provider {
@@ -399,6 +434,24 @@ impl Error {
             wire_class,
             retry_after_secs,
             provider_status,
+        }
+    }
+
+    /// Wrap a classified tool failure into [`Self::ToolErrorTerminal`].
+    /// `kind` is the operator-policy decision input
+    /// (`ToolErrorKind::classify(&source)` at the wrap site);
+    /// `tool_name` echoes [`crate::ToolInvocation::name`] for
+    /// downstream diagnostics. The source is moved into a `Box` so
+    /// the variant stays small on the stack.
+    pub fn tool_error_terminal(
+        kind: crate::tools::ToolErrorKind,
+        tool_name: impl Into<String>,
+        source: Self,
+    ) -> Self {
+        Self::ToolErrorTerminal {
+            kind,
+            tool_name: tool_name.into(),
+            source: Box::new(source),
         }
     }
 
@@ -429,6 +482,12 @@ impl Error {
             Self::ModelRetry { .. } => ("model_retry_exhausted", ErrorClass::Client),
             Self::Serde(_) => ("serde", ErrorClass::Server),
             Self::UsageLimitExceeded(_) => ("quota_exceeded", ErrorClass::Client),
+            // Unreachable in practice — `envelope` short-circuits to
+            // the inner source's envelope before reaching here. Kept
+            // for exhaustiveness so future direct callers of
+            // `wire_signal` (none today) cannot miss the delegation
+            // intent.
+            Self::ToolErrorTerminal { source, .. } => source.wire_signal(),
         }
     }
 }

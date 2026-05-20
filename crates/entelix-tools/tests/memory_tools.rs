@@ -186,6 +186,12 @@ struct RecordingAuditSink {
 impl AuditSink for RecordingAuditSink {
     fn record_sub_agent_invoked(&self, _agent_id: &str, _sub_thread_id: &str) {}
     fn record_agent_handoff(&self, _from: Option<&str>, _to: &str) {}
+    fn record_interrupted(
+        &self,
+        _kind: &entelix_core::InterruptionKind,
+        _payload: &serde_json::Value,
+    ) {
+    }
     fn record_resumed(&self, _from_checkpoint: &str) {}
     fn record_memory_recall(&self, tier: &str, namespace_key: &str, hits: usize) {
         self.recalls
@@ -195,6 +201,8 @@ impl AuditSink for RecordingAuditSink {
     fn record_usage_limit_exceeded(&self, _breach: &entelix_core::UsageLimitBreach) {}
 
     fn record_context_compacted(&self, _dropped_chars: usize, _retained_chars: usize) {}
+
+    fn record_tool_error_terminal(&self, _kind: entelix_core::ToolErrorKind, _tool_name: &str) {}
 }
 
 #[tokio::test]

@@ -350,6 +350,12 @@ mod tests {
     impl entelix_core::AuditSink for CapturingAuditSink {
         fn record_sub_agent_invoked(&self, _agent_id: &str, _sub_thread_id: &str) {}
         fn record_agent_handoff(&self, _from: Option<&str>, _to: &str) {}
+        fn record_interrupted(
+            &self,
+            _kind: &entelix_core::InterruptionKind,
+            _payload: &serde_json::Value,
+        ) {
+        }
         fn record_resumed(&self, _from_checkpoint: &str) {}
         fn record_memory_recall(&self, _tier: &str, _namespace_key: &str, _hits: usize) {}
         fn record_usage_limit_exceeded(&self, _breach: &entelix_core::UsageLimitBreach) {}
@@ -357,6 +363,8 @@ mod tests {
             self.compactions
                 .lock()
                 .push((dropped_chars, retained_chars));
+        }
+        fn record_tool_error_terminal(&self, _kind: entelix_core::ToolErrorKind, _tool_name: &str) {
         }
     }
 

@@ -242,6 +242,7 @@ fn replay_into_observes_thinking_rate_limit_cancelled_error_interrupt_variants()
         timestamp: Utc::now(),
     });
     s.append(GraphEvent::Interrupt {
+        interruption_kind: entelix_core::InterruptionKind::Custom,
         payload: serde_json::json!({"reason": "human review"}),
         timestamp: Utc::now(),
     });

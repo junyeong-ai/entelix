@@ -540,7 +540,32 @@ impl<D: Clone + Send + Sync + 'static> ToolRegistry<D> {
             // Pre-call axes — tool-call cap. The check increments
             // the counter on success so two concurrent dispatches
             // racing on the same `n+1` slot do not both pass.
-            budget.check_pre_tool_call()?;
+            //
+            // The gate fires before the tower service stack, so the
+            // resulting `UsageLimitExceeded` would otherwise bypass
+            // `ToolErrorPolicyLayer` and feed back to the model.
+            // A budget cap is operator-class — the model can't
+            // negotiate quota — so the dispatch self-wraps into
+            // `Error::ToolErrorTerminal { kind: Quota }` here,
+            // mirroring what the policy layer would have done had
+            // the gate sat inside the stack. The ReAct recipe
+            // returns to the caller without re-prompting. The
+            // audit record fires here too — the policy layer's
+            // emission only covers errors that reach the stack,
+            // so the dispatch site emits its own record to keep
+            // operators on the same axis as policy-layer wraps.
+            if let Err(err) = budget.check_pre_tool_call() {
+                if let Some(handle) = ctx.audit_sink() {
+                    handle
+                        .as_sink()
+                        .record_tool_error_terminal(super::ToolErrorKind::Quota, name);
+                }
+                return Err(Error::tool_error_terminal(
+                    super::ToolErrorKind::Quota,
+                    name,
+                    err,
+                ));
+            }
         }
         let tool = self
             .by_name

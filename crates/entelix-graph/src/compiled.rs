@@ -457,13 +457,15 @@ where
                     ))
                     .await?;
                 }
-                return Err(Error::Interrupted {
-                    kind: entelix_core::InterruptionKind::ScheduledPause {
-                        phase: entelix_core::InterruptionPhase::Before,
-                        node: current.clone(),
-                    },
-                    payload: serde_json::Value::Null,
-                });
+                let kind = entelix_core::InterruptionKind::ScheduledPause {
+                    phase: entelix_core::InterruptionPhase::Before,
+                    node: current.clone(),
+                };
+                let payload = serde_json::Value::Null;
+                if let Some(handle) = ctx.audit_sink() {
+                    handle.as_sink().record_interrupted(&kind, &payload);
+                }
+                return Err(Error::Interrupted { kind, payload });
             }
             // Subsequent iterations always honour `interrupt_before`.
             skip_interrupt_before_for_current = false;
@@ -474,6 +476,16 @@ where
                     // Persist a checkpoint with PRE-node state so resume re-
                     // runs the interrupted node (typically with updated
                     // state injected via `Command::Update`).
+                    //
+                    // Audit emission lives at the **originator** (the
+                    // graph schedule sites above and below, the
+                    // `ApprovalLayer` AwaitExternal site, or a tool
+                    // body that calls `ctx.audit_sink().record_interrupted`
+                    // before raising). Recording here too would
+                    // double-emit on every nested-graph propagation
+                    // (a sub-agent's graph already audited, the
+                    // parent's graph catches the same `Err(Interrupted)`
+                    // and would re-record on the shared sink).
                     if let (Some(cp), Some(thread_id), Some(pre)) =
                         (&self.checkpointer, ctx.thread_id(), pre_state)
                     {
@@ -508,13 +520,15 @@ where
                     ))
                     .await?;
                 }
-                return Err(Error::Interrupted {
-                    kind: entelix_core::InterruptionKind::ScheduledPause {
-                        phase: entelix_core::InterruptionPhase::After,
-                        node: current.clone(),
-                    },
-                    payload: serde_json::Value::Null,
-                });
+                let kind = entelix_core::InterruptionKind::ScheduledPause {
+                    phase: entelix_core::InterruptionPhase::After,
+                    node: current.clone(),
+                };
+                let payload = serde_json::Value::Null;
+                if let Some(handle) = ctx.audit_sink() {
+                    handle.as_sink().record_interrupted(&kind, &payload);
+                }
+                return Err(Error::Interrupted { kind, payload });
             }
 
             // Send-edge fan-out — runs entirely between this loop

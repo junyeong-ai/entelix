@@ -142,7 +142,19 @@ impl RetryClassifier for DefaultRetryClassifier {
     // future-proofing the ADR pinned.
     #[allow(clippy::match_same_arms)]
     fn should_retry(&self, error: &Error, _attempt: u32) -> RetryDecision {
-        match error {
+        // `ToolErrorPolicyLayer` may wrap a still-retryable failure
+        // into `ToolErrorTerminal` (when the operator adds
+        // `Transient` / `RateLimit` to their `terminate_on` set).
+        // Walk the wrap chain to the leaf so the retry decision is
+        // identical regardless of whether the policy layer sits
+        // inside or outside the retry layer — without this unwrap,
+        // a policy layer placed inside the retry layer would
+        // silently disable retries.
+        let mut current = error;
+        while let Error::ToolErrorTerminal { source, .. } = current {
+            current = source;
+        }
+        match current {
             Error::Provider {
                 kind, retry_after, ..
             } if is_transient_kind(*kind) => match retry_after {

@@ -14,6 +14,7 @@
 mod cache;
 mod effect;
 mod error_kind;
+mod error_policy;
 mod metadata;
 mod progress;
 mod registry;
@@ -24,7 +25,8 @@ mod toolset;
 
 pub use cache::ToolCacheMode;
 pub use effect::{RetryHint, ToolEffect};
-pub use error_kind::ToolErrorKind;
+pub use error_kind::{ToolErrorKind, ToolErrorKindSet};
+pub use error_policy::{ToolErrorPolicy, ToolErrorPolicyLayer, ToolErrorPolicyService};
 pub use metadata::ToolMetadata;
 pub use progress::{
     CurrentToolInvocation, ToolProgress, ToolProgressSink, ToolProgressSinkHandle,

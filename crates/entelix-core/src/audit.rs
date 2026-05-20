@@ -40,6 +40,34 @@ pub trait AuditSink: Send + Sync + 'static {
     /// named agents. `from = None` on the first turn.
     fn record_agent_handoff(&self, from: Option<&str>, to: &str);
 
+    /// Record that the run paused at a HITL interrupt — a
+    /// graph-scheduled `interrupt_before` / `interrupt_after`, an
+    /// `ApprovalLayer::AwaitExternal` gate, or a tool body that
+    /// opted into auditing its own `crate::interrupt(payload)` raise.
+    /// Pairs with [`Self::record_resumed`] which fires on the
+    /// matching resume.
+    ///
+    /// **Originator-only contract**: every emit site is the *first*
+    /// layer to see the interrupt — the graph dispatch loop does
+    /// NOT re-record at propagating catch sites, so a nested
+    /// sub-agent that interrupts produces exactly one audit record
+    /// regardless of how many graph layers re-throw the same
+    /// `Error::Interrupted`. Tool authors who raise interrupts via
+    /// `crate::interrupt` / `crate::interrupt_with` and want
+    /// durable audit call this method directly before returning the
+    /// error.
+    ///
+    /// `Agent::execute` emits the matching
+    /// [`crate::AgentEvent::Interrupted`] event on its
+    /// `AgentEventSink` for runtime telemetry — distinct channel
+    /// from this durable audit one, so wiring both never produces
+    /// duplicate records.
+    fn record_interrupted(
+        &self,
+        kind: &crate::interruption::InterruptionKind,
+        payload: &serde_json::Value,
+    );
+
     /// Record that the run resumed from a prior checkpoint.
     /// `from_checkpoint` is the empty string when the resume
     /// happened from a fresh state.
@@ -71,6 +99,24 @@ pub trait AuditSink: Send + Sync + 'static {
     /// budget and actual trim — production observability for the
     /// `RunnableCompacting` path (lives in `entelix-agents`).
     fn record_context_compacted(&self, dropped_chars: usize, retained_chars: usize);
+
+    /// Record that
+    /// [`crate::tools::ToolErrorPolicyLayer`] escalated a classified
+    /// tool failure to terminal — the reasoning loop returns
+    /// `Error::ToolErrorTerminal` to the caller without consulting
+    /// the model. Operator-class failures (auth rotation, quota
+    /// exhaustion, permanent vendor 4xx) surface here as a typed
+    /// audit-channel event rather than being absorbed into a
+    /// generic `recursion_limit_exceeded` after the model has
+    /// already burned tokens retrying.
+    ///
+    /// `kind` is the `ToolErrorKind` that matched the active
+    /// `ToolErrorPolicy::terminate_on` set; `tool_name` echoes the
+    /// dispatched tool. Tenant and thread scope ride on the sink
+    /// adapter's own `ThreadKey` — mirrors the rest of the
+    /// `record_*` surface (no `tenant_id` / `run_id` parameters on
+    /// any trait method).
+    fn record_tool_error_terminal(&self, kind: crate::tools::ToolErrorKind, tool_name: &str);
 }
 
 /// `Arc`-shaped handle the [`crate::context::ExecutionContext`]

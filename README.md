@@ -14,12 +14,12 @@
 
 ## Why entelix?
 
-- **Multi-tenant first** — `TenantId` at every persistence boundary; Postgres `FORCE ROW LEVEL SECURITY` is defense-in-depth on every backend; cross-tenant data leakage is structurally impossible by API design.
+- **Multi-tenant first** — `TenantId` mandatory at every persistence boundary; Postgres `FORCE ROW LEVEL SECURITY` is defense-in-depth on every backend; cross-tenant leakage is structurally impossible by API design.
 - **Type-enforced architecture** — sealed `RenderedForLlm<T>` carrier (compile-time LLM / operator channel separation); sealed `CompactedHistory` (`tool_call` / `tool_result` pair invariant impossible to break); `TenantId` newtype with validating constructor.
-- **Production observability from day 1** — OpenTelemetry GenAI semconv `gen_ai.*` attributes; cost emits transactionally (`Ok` branch only); typed `AuditSink` channel records sub-agent invocation / supervisor handoff / wake-resume / memory recall / usage-limit breach / context-compaction events without coupling emit sites to a persistence backend.
-- **Cross-vendor IR** — Anthropic Messages, OpenAI Chat, OpenAI Responses, Gemini, and Bedrock Converse codecs route across Direct (any HTTPS), Bedrock (SigV4), Vertex (gcp_auth), and Foundry (api-key + AAD) transports. Capability honesty: `LossyEncode` warnings on every coerced field, `Other { raw }` for unknown vendor signals — no silent fallback.
+- **Production observability from day 1** — OpenTelemetry GenAI semconv `gen_ai.*` attributes; cost emits transactionally (`Ok` branch only); typed `AuditSink` channel for sub-agent dispatch, supervisor handoff, wake-resume, memory recall, usage-limit breach, context-compaction, tool-error termination, and HITL pause-resume.
+- **Cross-vendor IR** — Anthropic Messages, OpenAI Chat, OpenAI Responses, Gemini, Bedrock Converse codecs route across Direct, Bedrock (SigV4), Vertex (gcp_auth), Foundry (api-key + AAD). `LossyEncode` warnings on every coerced field, `Other { raw }` for unknown vendor signals — no silent fallback.
 - **MCP first-class** — every server-initiated channel (`Roots`, `Elicitation`, `Sampling`); per-tenant `(tenant_id, server_name)` pool isolation; HTTP-only by design.
-- **CI-enforced invariants** — `cargo xtask invariants` runs typed-AST visitors per push for filesystem-free, naming taxonomy, silent-fallback, lock-ordering, public-API drift, supply-chain, feature-matrix gates.
+- **CI-enforced invariants** — `cargo xtask invariants` runs typed-AST visitors per push: filesystem-free, naming taxonomy, silent-fallback, lock-ordering, public-API drift, supply-chain, feature-matrix.
 
 ---
 
@@ -55,13 +55,11 @@ async fn main() -> entelix::Result<()> {
 
 ---
 
-## Key Features
+## Highlights
 
-### LLM call — cross-vendor IR
+### Cross-vendor IR + typed structured output
 
 ```rust
-// Same `ModelRequest` IR routes through every codec.
-// `LossyEncode` warnings expose every coerced field.
 let model = ChatModel::new(AnthropicMessagesCodec, transport, "claude-opus-4-7")
     .with_validation_retries(2);                     // schema-mismatch retry budget
 
@@ -100,7 +98,7 @@ let graph = StateGraph::<AgentState>::new()
     .compile()?;
 ```
 
-### Auto-compaction (Claude Agent SDK parity)
+### Auto-compaction
 
 ```rust
 use entelix::{HeadDropCompactor, MessageRunnableCompactionExt, SummaryCompactor};
@@ -108,7 +106,7 @@ use entelix::{HeadDropCompactor, MessageRunnableCompactionExt, SummaryCompactor}
 // Drop oldest turns when context approaches threshold.
 let model = my_model.with_compaction(Arc::new(HeadDropCompactor), 8_192);
 
-// Or LLM-summary compaction (LangChain SummarizationMiddleware parity).
+// Or LLM-summary compaction.
 let summariser = SummaryCompactor::new(Arc::new(summary_model));
 let model = my_model.with_compaction(Arc::new(summariser), 8_192);
 ```
@@ -142,11 +140,11 @@ async fn add(_ctx: &AgentContext<()>, a: i64, b: i64) -> Result<i64> {
 // Generates `Add` unit struct + `SchemaTool` impl + JSON Schema.
 ```
 
-Built-ins: `HttpFetchTool` (layered SSRF defense — allowlist, DNS resolver, redirect / size caps), `Calculator`, `SchemaTool` typed-I/O adapter. Sandboxed shell / file / code / list-dir tools live in the `entelix-tools-coding` companion crate and delegate syscalls through the `Sandbox` trait.
+Built-ins: `HttpFetchTool` (layered SSRF defense — allowlist, DNS resolver, redirect / size caps), `CalculatorTool`, `SchemaTool` typed-I/O adapter. Sandboxed shell / file / code tools live in the `entelix-tools-coding` companion crate and delegate every syscall through the `Sandbox` trait.
 
 ### Memory patterns
 
-`BufferMemory` (sliding window), `SummaryMemory` (rolling LLM summary), `ConsolidatingBufferMemory` (auto-summary on size threshold), `EntityMemory` (entity-keyed facts), `EpisodicMemory<V>` (time-ordered episodes), `SemanticMemory<E, V>` (vector retrieval), `GraphMemory<N, E>` (typed nodes + timestamped edges, BFS traversal + shortest-path).
+`BufferMemory` (sliding window), `SummaryMemory` (rolling LLM summary), `ConsolidatingBufferMemory` (auto-summary on size threshold), `EntityMemory`, `EpisodicMemory<V>`, `SemanticMemory<E, V>` (vector retrieval), `GraphMemory<N, E>` (typed nodes + timestamped edges, BFS + shortest-path).
 
 ### MCP — every server-initiated channel
 
@@ -160,31 +158,10 @@ let server = McpServerConfig::http("https://server.example/mcp")
 
 ---
 
-## How entelix differs
-
-| Feature | LangChain | LangGraph | Claude Agent SDK | pydantic-ai | **entelix** |
-|---|---|---|---|---|---|
-| Language | Python | Python | TypeScript | Python | **Rust** |
-| Multi-tenant first-class | ✗ | △ | ✗ | ✗ | **✓** |
-| Postgres FORCE RLS | ✗ | ✗ | ✗ | ✗ | **✓** |
-| Graph memory (typed nodes/edges + BFS) | ✗ | ✗ | ✗ | ✗ | **✓** |
-| Auto-compaction (drop + LLM-summary) | △ | △ | ✓ | ✗ | **✓** |
-| Typed structured output + retry budget | ✓ | ✓ | △ | ✓ | **✓** |
-| Sealed LLM/operator channel carrier | ✗ | ✗ | ✗ | ✗ | **✓** |
-| OTel GenAI semconv native | △ | △ | △ | ✓ | **✓** |
-| Typed audit sink (`record_*` verbs) | ✗ | ✗ | △ | ✗ | **✓** |
-| Run budget axes (incl. USD cost) | ✗ | △ | ✗ | ✓ (no USD) | **✓ (incl. USD)** |
-| Vendor-specific extension escape-hatch (`*Ext`) | △ | △ | ✗ | ✓ | **✓** |
-| Distributed session lock (Postgres + Redis) | ✗ | ✗ | ✗ | ✗ | **✓** |
-| MCP server-initiated channels (full coverage) | △ | △ | ✓ | △ | **✓** |
-| CI-enforced architectural invariants | ✗ | ✗ | ✗ | ✗ | **✓** |
-
----
-
 ## What entelix is NOT
 
-- **No direct filesystem / shell calls in first-party crates** — sandboxed wrappers (`SandboxedShellTool`, `SandboxedReadFileTool`, …) ship in the `entelix-tools-coding` companion crate and every syscall delegates through the `Sandbox` trait. Concrete `Sandbox` impls (Landlock / Seatbelt / e2b / modal) live as companion crates, not in core.
-- **No local inference** — application-layer SDK; pair with `candle` / `mistral.rs` if you need it.
+- **No direct filesystem / shell calls in first-party crates** — sandboxed wrappers live in `entelix-tools-coding`; every syscall delegates through the `Sandbox` trait. Concrete `Sandbox` impls (Landlock / Seatbelt / e2b / modal) ship as companion crates.
+- **No local inference** — application-layer SDK; pair with `candle` / `mistral.rs` if needed.
 - **No vector DB reimplementation** — production `VectorStore` impls ship as `entelix-memory-qdrant` / `entelix-memory-pgvector`; bring your own via the trait.
 - **No document loaders** — that's `swiftide`'s job.
 - **No Python interop** — Rust-first.
@@ -193,44 +170,17 @@ let server = McpServerConfig::http("https://server.example/mcp")
 
 ## Workspace
 
-```
-entelix                  — facade (re-exports gated by feature flags)
-entelix-core             — IR, Codec, Transport, Tool, Auth, ChatModel + tower::Service spine
-entelix-runnable         — Runnable trait + LCEL .pipe() + Sequence/Parallel/Router/Lambda
-entelix-prompt           — PromptTemplate, ChatPromptTemplate, MessagesPlaceholder, FewShot
-entelix-graph            — StateGraph, Reducer, StateMerge trait, Dispatch, Checkpointer, interrupts
-entelix-graph-derive     — proc-macro: #[derive(StateMerge)] emits Contribution + builders + impl
-entelix-tool-derive      — proc-macro: #[tool] generates SchemaTool impl from an async fn signature
-entelix-session          — SessionGraph event log + Compactor + SessionAuditSink, fork, archival watermark
-entelix-memory           — Store + Embedder/Retriever/EmbeddingRetriever/VectorStore/GraphMemory traits + memory patterns
-entelix-memory-openai    — OpenAI Embeddings concrete Embedder (companion)
-entelix-memory-qdrant    — qdrant gRPC concrete VectorStore (companion)
-entelix-memory-pgvector  — Postgres + pgvector concrete VectorStore with row-level security (companion)
-entelix-graphmemory-pg   — Postgres concrete GraphMemory with WITH RECURSIVE BFS + UNNEST bulk insert (companion)
-entelix-rag              — RAG primitives (Document/Lineage, splitters, Chunker, IngestionPipeline) + corrective-RAG (CRAG) recipe
-entelix-persistence      — Postgres + Redis Checkpointer/Store/SessionLog with row-level security + advisory lock
-entelix-tokenizer-tiktoken — Vendor-accurate TokenCounter wrapping tiktoken-rs (OpenAI BPE: cl100k_base / o200k_base / p50k_base / r50k_base)
-entelix-tokenizer-hf     — Vendor-accurate TokenCounter wrapping HuggingFace `tokenizers` (Llama / Qwen / Mistral / DeepSeek / Gemma / Phi)
-entelix-tools            — HttpFetchTool, Calculator, SchemaTool, skills, memory tools
-entelix-tools-coding     — Sandbox-trait-backed shell / code / fs tools + Anthropic Skills layout (vertical companion)
-entelix-mcp              — native JSON-RPC 2.0 over MCP streamable-http; Roots + Elicitation + Sampling channels; ChatModelSamplingProvider behind `chatmodel-sampling` feature
-entelix-cloud            — Bedrock (SigV4) / Vertex (gcp_auth) / Foundry (AAD) transports
-entelix-policy           — TenantPolicy, RateLimiter, PiiRedactor, CostMeter, QuotaLimiter, PolicyLayer
-entelix-otel             — OpenTelemetry GenAI semconv tower::Layer + cache token telemetry + agent root span
-entelix-server           — axum HTTP + multi-mode SSE + tenant middleware
-entelix-auth-claude-code — Claude.ai OAuth credential provider (Claude Code CLI shared storage)
-entelix-agents           — ReAct, Supervisor, Hierarchical, Chat recipes + Subagent
-```
+`entelix-core` is the DAG root and depends on no other entelix crate. The facade `entelix` crate gates optional sub-crates behind feature flags.
 
-`entelix-core` depends on no other entelix crate. The DAG is enforced at workspace level.
-
-The facade `entelix` crate gates optional sub-crates behind feature flags so you don't pay for layers you don't use. Canonical list in [`crates/entelix/Cargo.toml`](crates/entelix/Cargo.toml) — `full` enables every feature.
+- **Canonical crate list + feature flags** → [`crates/entelix/Cargo.toml`](crates/entelix/Cargo.toml) (`full` enables every feature)
+- **Per-crate guidance** → each `crates/<name>/CLAUDE.md`
+- **Frozen public API per crate** → [`docs/public-api/`](docs/public-api/) (facade excluded by design)
 
 ---
 
 ## Examples
 
-Working examples under [`crates/entelix/examples/`](crates/entelix/examples/) — quickstart through end-to-end production workflow, covering LCEL composition, StateGraph control flow (`16_state_merge_pipeline` shows `derive(StateMerge)` + `add_contributing_node` + `add_send_edges` end-to-end), HITL graph interrupts (`04_hitl`) and HITL tool-dispatch approval pause-and-resume (`18_tool_approval`), memory, multi-agent supervisor / hierarchical recipes, every streaming mode, every codec × transport pair, MCP per-tenant isolation, MCP sampling via `ChatModelSamplingProvider` (`17_mcp_sampling_provider`), auto-compaction (`25_auto_compaction`), and the axum `AgentRouterBuilder`.
+Working examples under [`crates/entelix/examples/`](crates/entelix/examples/) — quickstart through end-to-end production workflow.
 
 ---
 
@@ -248,7 +198,7 @@ Working examples under [`crates/entelix/examples/`](crates/entelix/examples/) �
 1. [`CLAUDE.md`](CLAUDE.md) — invariants, lock ordering, error conventions, managed-agent shape
 2. [`docs/architecture/principles.md`](docs/architecture/principles.md) — living design contract
 3. Per-crate `crates/<name>/CLAUDE.md` — surface, crate-local rules, forbidden patterns
-4. [`docs/public-api/`](docs/public-api/) — frozen per-crate API baselines (facade excluded by design)
+4. [`docs/public-api/`](docs/public-api/) — frozen per-crate API baselines
 
 ---
 

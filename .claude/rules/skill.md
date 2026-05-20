@@ -59,23 +59,11 @@ read_skill_resource(skill, key) → {text} | {mime_type, size_bytes, sha256}   (
 
 ### Auto-wire helper — `entelix_tools::skills::install`
 
-Auto-wire is **opt-in**. The default is still explicit `ToolRegistry::register`. Recipes/operators that want to skip the boilerplate use:
-
-```rust
-use entelix_tools::skills::install;
-let tools = install(tool_registry, skill_registry)?;
-```
-
-The three LLM-facing tools are appended to a clone of `tool_registry`, which is returned. Without this call there is no wiring — operators retain explicit control over which tools enter the registry. `Subagent::with_skills` calls this helper inside `into_react_agent`.
+Opt-in. Default is explicit `ToolRegistry::register` per tool. `install(tool_registry, skill_registry)?` appends the three LLM-facing tools to a clone. `Subagent::with_skills` calls it inside `into_react_agent`.
 
 ## No automatic system-prompt injection
 
-`SkillRegistry::summaries()` is **not** auto-concatenated into the system prompt:
-
-1. The system prompt is operator contract — runtime injection is invisible.
-2. Summaries cost tokens. Model-driven discovery via `list_skills` is cleaner.
-
-Operators that want inline summaries call `summaries()` and concat themselves.
+`SkillRegistry::summaries()` is **not** auto-concatenated into the system prompt — runtime injection into operator contract is invisible, and summaries cost tokens. Operators wanting inline summaries call `summaries()` and concat themselves.
 
 ## Concrete impls
 

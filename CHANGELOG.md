@@ -9,6 +9,89 @@ Workspace releases ship in lockstep — every member crate carries the
 same version. Annotated git tags (`vX.Y.Z`) point at the release
 commit and mirror the headline summary of each entry below.
 
+## [0.6.0] — 2026-05-20
+
+### Added
+- `Error::ToolErrorTerminal { kind, tool_name, source }` — typed
+  loop-termination primitive. Reasoning recipes propagate it like
+  `Error::Interrupted` (return to caller without re-prompting the
+  model). `envelope()` and `LlmRenderable::render_for_llm` delegate
+  to `source` so wire identity stays authoritative; the terminal
+  flag rides on `AgentEvent::Failed::kind`.
+- `ToolErrorPolicy` + `ToolErrorPolicyLayer` (`NAME =
+  "tool_error_policy"`) — operator-tunable classification gate on
+  the tool-side `Service<ToolInvocation>` spine.
+  `ToolErrorPolicy::operator_safe()` = `Auth | Quota | Permanent`.
+  `Internal` is deliberately excluded to keep the `_` catch-all
+  bucket from silently terminating every future unclassified
+  `Error` variant. Control signals (`Cancelled` /
+  `DeadlineExceeded` / `Interrupted` / `ModelRetry`) pass through
+  before classification.
+- `ToolErrorKind` gains `wire_id()` / `bit_index()` / serde
+  derives + the `ToolErrorKindSet` `u16` bitset.
+- `AgentEvent::Interrupted { kind: InterruptionKind, payload }` —
+  third terminal lifecycle variant alongside `Complete` / `Failed`.
+  `Error::Interrupted` is routed through this event before
+  `Failed` fires, so HITL pause-and-resume gets its own dashboard
+  bucket.
+- `FailureKind` enum on `AgentEvent::Failed::kind`:
+  `ToolErrorTerminal { kind, tool_name }` / `UsageLimitExceeded` /
+  `Cancelled` / `DeadlineExceeded` / `ModelDispatch` / `Internal`
+  / `Unclassified` (SDK-version drift bucket separate from
+  programmer error). `wire_id()` is the patch-version-stable
+  string for OTel (`entelix.failure.kind`).
+- `AgentEvent::ToolError.kind: ToolErrorKind` — dashboards split
+  error volumes by kind without re-classifying from the envelope.
+- `AuditSink::record_tool_error_terminal(kind, tool_name)` +
+  `record_interrupted(kind, payload)` — originator-only contract
+  (graph schedule sites, `ApprovalLayer::AwaitExternal`, opt-in
+  tool authors). Nested sub-agent interrupts produce exactly one
+  audit entry; the policy-layer catch-site does not re-record.
+- `GraphEvent::ToolErrorTerminal { error_kind, tool_name }` +
+  `GraphEvent::Interrupt { interruption_kind, payload }` — durable
+  log surfaces for the new audit events. Field names avoid the
+  `kind` token because the `#[serde(tag = "kind")]` enum
+  discriminator already consumes it.
+- `OtelLayer` emits `entelix.tool.terminal` /
+  `entelix.tool.error_kind` on the tool span's error branch and
+  `entelix.failure.kind` on the agent-run span (sync + stream
+  symmetric).
+- `docs/architecture/principles.md` adds the termination-axes
+  table covering all five typed short-circuit signals
+  (Cancellation / Deadline / HITL pause / Budget breach /
+  Operator policy).
+
+### Changed (breaking)
+- `AuditSink` trait gains two required methods
+  (`record_tool_error_terminal`, `record_interrupted`).
+  Downstream `impl AuditSink` sites must add the new methods.
+- `AgentEvent::Failed` gains the required `kind: FailureKind`
+  field. Pattern matches without a `..` rest pattern must include
+  the new field.
+- `AgentEvent::ToolError` gains the required `kind: ToolErrorKind`
+  field with the same migration shape.
+- `GraphEvent::Interrupt` gains the required `interruption_kind:
+  InterruptionKind` field.
+- `DefaultRetryClassifier::should_retry` walks the
+  `ToolErrorTerminal` wrap chain to the leaf so retry decisions
+  stay identical regardless of layer ordering — behaviour change
+  for custom errors that wrap inside `ToolErrorTerminal`.
+- `ToolRegistry::dispatch` self-wraps the pre-call budget gate's
+  `Error::UsageLimitExceeded` into `Error::ToolErrorTerminal {
+  kind: Quota, .. }` so the gate cannot bypass the policy layer.
+  Callers that pattern-match on `UsageLimitExceeded` from tool
+  dispatch must add the `ToolErrorTerminal` arm (or use
+  `Error::envelope()`, which is stable).
+
+### Docs
+- Root `CLAUDE.md`, `.claude/rules/`, and READMEs realigned with
+  Claude Code memory best practices
+  (<https://code.claude.com/docs/en/memory>): all under 200 lines,
+  progressive disclosure via subdirectory CLAUDE.md, path-scoped
+  rules in `.claude/rules/`, removed high-maintenance / low-value
+  content (crate enumeration, comparison tables, specific example
+  filenames, magic counts).
+
 ## [0.5.5] — 2026-05-18
 
 ### Fixed

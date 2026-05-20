@@ -8,6 +8,12 @@
 //! preserves both the typed input shape and the stable
 //! ID-to-name pairing the harness needs to dispatch into
 //! [`entelix_core::tools::Tool`].
+
+// Live-API tests tell one cohesive wire round-trip per `#[test]` —
+// env setup → credentials → transport → request → assertions reads
+// top-to-bottom as the wire story. Splitting into helpers shuffles
+// code without reducing maintenance cost.
+#![allow(clippy::too_many_lines)]
 //!
 //! `#[ignore]`-gated and feature-gated behind `gcp` so a default
 //! `cargo test --workspace` skips it. Run with:

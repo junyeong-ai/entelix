@@ -74,6 +74,16 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Path-only dev-deps (no `version = "..."`) appear as wildcards to
+# cargo-deny but are stripped by cargo at packaging time, so they
+# never reach published Cargo.toml. The proc-macro crates
+# (`entelix-graph-derive`, `entelix-tool-derive`) carry path-only
+# back-pointing dev-deps on the runtime crates they generate code
+# for; an explicit `version = "X.Y.Z"` pin would resolve to a
+# version not yet on crates.io at proc-macro publish time
+# (chicken-and-egg). This option scopes the wildcard exception to
+# the exact dev-dep shape without weakening the production rule.
+allow-wildcard-paths = true
 deny = [
     # Hard-rejects per invariant 9 — first-party crates do not import
     # filesystem, shell, or sandbox primitives. CI-enforced by

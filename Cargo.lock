@@ -96,9 +96,9 @@ dependencies = [
 
 [[package]]
 name = "astral-tokio-tar"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ce73b17c62717c4b6a9af10b43e87c578b0cac27e00666d48304d3b7d2c0693"
+checksum = "cb50a7aae84a03bf55b067832bc376f4961b790c97e64d3eacee97d389b90277"
 dependencies = [
  "filetime",
  "futures-core",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "entelix"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-agents"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-auth-claude-code"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-cloud"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-graph"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-graph-derive"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "entelix-graph",
  "proc-macro2",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-graphmemory-pg"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-mcp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-memory"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-memory-openai"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "entelix-core",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-memory-pgvector"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "entelix-core",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-memory-qdrant"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "entelix-core",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-otel"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-persistence"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1867,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-policy"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "dashmap",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-prompt"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-rag"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-runnable"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum 0.8.9",
  "chrono",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-session"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-tokenizer-hf"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "entelix-core",
  "serde_json",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-tokenizer-tiktoken"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "entelix-core",
  "serde_json",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-tool-derive"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "entelix-core",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-tools"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "entelix-tools-coding"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "entelix-core",
@@ -2058,7 +2058,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2776,7 +2776,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.6.3",
+ "socket2 0.5.10",
  "tokio",
  "tower-service",
  "tracing",
@@ -3356,7 +3356,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3929,7 +3929,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.2",
  "rustls",
- "socket2 0.6.3",
+ "socket2 0.5.10",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -3967,7 +3967,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.3",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.60.2",
 ]
@@ -4447,7 +4447,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4515,7 +4515,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4923,7 +4923,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5301,7 +5301,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6354,7 +6354,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

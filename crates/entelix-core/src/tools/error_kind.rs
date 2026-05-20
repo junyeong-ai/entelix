@@ -188,8 +188,8 @@ impl std::fmt::Display for ToolErrorKind {
 }
 
 /// Compact set of [`ToolErrorKind`] values. Backed by a fixed-width
-/// integer bitset — every variant occupies one bit at the position
-/// returned by [`ToolErrorKind::bit_index`].
+/// integer bitset — every variant occupies one bit at a stable
+/// position determined by the enum taxonomy.
 ///
 /// The type lives next to [`ToolErrorKind`] rather than in a
 /// dedicated `set` module so the bit layout and the enum stay in

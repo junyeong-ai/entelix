@@ -58,7 +58,7 @@ pub trait AuditSink: Send + Sync + 'static {
     /// error.
     ///
     /// `Agent::execute` emits the matching
-    /// [`crate::AgentEvent::Interrupted`] event on its
+    /// `entelix_agents::AgentEvent::Interrupted` event on its
     /// `AgentEventSink` for runtime telemetry — distinct channel
     /// from this durable audit one, so wiring both never produces
     /// duplicate records.

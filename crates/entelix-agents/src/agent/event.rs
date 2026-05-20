@@ -348,7 +348,7 @@ pub enum AgentEvent<S> {
         kind: FailureKind,
     },
 
-    /// Run paused at a [`crate::Error::Interrupted`] raise — a HITL
+    /// Run paused at an [`entelix_core::Error::Interrupted`] raise — a HITL
     /// gate, a scheduled `interrupt_before` / `interrupt_after`, or
     /// any tool / graph node calling `interrupt(payload)`. Distinct
     /// from `Failed` because the run is **resumable** — the runtime

@@ -9,6 +9,36 @@ Workspace releases ship in lockstep — every member crate carries the
 same version. Annotated git tags (`vX.Y.Z`) point at the release
 commit and mirror the headline summary of each entry below.
 
+## [0.6.1] — 2026-05-20
+
+### Fixed
+- **Docs (rustdoc -D warnings)** — fix two broken cross-crate
+  intra-doc links introduced in 0.6.0: `audit.rs`'s reference to
+  `AgentEvent::Interrupted` (lives in `entelix-agents`, not
+  `entelix-core`) and `event.rs`'s `crate::Error::Interrupted`
+  reference (`Error` is in `entelix-core`). `ToolErrorKindSet` doc
+  no longer links to `ToolErrorKind::bit_index` (the helper is
+  `pub(crate)`; a public doc cannot resolve it).
+
+### Supply chain
+- **`astral-tokio-tar 0.6.1 → 0.6.2`** — resolves
+  [RUSTSEC-2026-0145](https://rustsec.org/advisories/RUSTSEC-2026-0145)
+  (PAX header smuggling) via `cargo update`. Reachable only as a
+  dev-only transitive of `testcontainers 0.27.3`.
+- **`deny.toml [bans] allow-wildcard-paths = true`** — explicit
+  exception for the path-only dev-deps the proc-macro crates carry
+  on `entelix-graph` / `entelix-tools`. Cargo strips path-only
+  dev-deps at packaging time, so they never reach published
+  Cargo.toml; the option scopes the wildcard relaxation to that
+  exact shape without weakening the production rule.
+
+### Tests
+- **`live_vertex_gemini_tool_calling`** — file-level
+  `#![allow(clippy::too_many_lines)]` with documented rationale:
+  live-API tests narrate one end-to-end wire round-trip per
+  `#[test]`; splitting into helpers shuffles code without reducing
+  maintenance cost.
+
 ## [0.6.0] — 2026-05-20
 
 ### Added

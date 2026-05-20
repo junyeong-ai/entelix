@@ -11,11 +11,38 @@
 //!
 //! ## Lifecycle contract
 //!
-//! Every run emits `Started{run_id}` and exactly one of
-//! `Complete{run_id, ...}` or `Failed{run_id, ...}` with the same
-//! `run_id`. Tool variants (`ToolStart` / `ToolComplete` /
-//! `ToolError`) are interleaved between the book-ends as the
-//! agent's inner graph dispatches tools.
+//! Each run attempts to emit `Started{run_id}` followed by exactly
+//! one of `Complete{run_id, ...}`, `Failed{run_id, ...}`, or
+//! `Interrupted{run_id, ...}` with the same `run_id`. The three
+//! terminal variants are mutually exclusive — a successful run
+//! sends `Complete`, an interruption sends `Interrupted`, every
+//! other failure sends `Failed`. Tool variants (`ToolStart` /
+//! `ToolComplete` / `ToolError`) are interleaved between the
+//! book-ends as the agent's inner graph dispatches tools.
+//!
+//! Sink-delivery semantics: `Started` and `Complete` are
+//! must-succeed (`?` on the send), so a sink that errors on
+//! delivery aborts the run before its terminal partner fires —
+//! the caller still receives the typed sink error via
+//! `Result::Err`. `Failed` and `Interrupted` are best-effort
+//! (`let _ = …`) so the original error never gets swallowed by a
+//! secondary sink failure. Consumers that need lossless lifecycle
+//! delivery wire a `FailOpenSink` adapter or a `BroadcastSink` so
+//! a single subscriber drop never affects the run.
+//!
+//! The three terminal variants are mutually exclusive and carry
+//! distinct semantics:
+//! - `Complete` — successful termination, the agent produced a final
+//!   state.
+//! - `Failed` — unsuccessful termination, the agent ran out of
+//!   options. `kind: FailureKind` discriminates the cause.
+//! - `Interrupted` — *resumable* pause. A graph node, tool, or
+//!   middleware layer raised `Error::Interrupted` (HITL gate,
+//!   scheduled pause, operator-defined interrupt). The caller
+//!   persists a checkpoint and resumes later via
+//!   `CompiledGraph::resume_with(Command)`. Distinct from `Failed`
+//!   because the run is *not* over — calling it a failure would
+//!   pollute dashboards and trigger spurious alerting.
 //!
 //! `#[non_exhaustive]` keeps adding variants forward-compatible —
 //! consumer `match` arms always need a fallback.
@@ -26,9 +53,13 @@
 //! audit log entry [`entelix_session::GraphEvent`]:
 //!
 //! - **Runtime-only variants** — `Started`, `Complete`, `Failed`,
-//!   plus the `tool_version` / `duration_ms` metric fields on the
-//!   tool variants — exist for telemetry and per-run correlation.
-//!   They have no audit projection.
+//!   `Interrupted`, plus the `tool_version` / `duration_ms` metric
+//!   fields on the tool variants — exist for telemetry and per-run
+//!   correlation. They have no audit projection: durable audit for
+//!   interrupts rides [`entelix_core::AuditSink::record_interrupted`]
+//!   fired by the graph dispatch loop, so an `AgentEventSink`
+//!   consumer that calls `to_graph_event` cannot double-emit the
+//!   pause event.
 //! - **Audit-projecting variants** — `ToolStart` / `ToolComplete` /
 //!   `ToolError` — map onto `GraphEvent::ToolCall` /
 //!   `GraphEvent::ToolResult` via [`AgentEvent::to_graph_event`].
@@ -43,12 +74,133 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use entelix_core::Error;
 use entelix_core::ErrorEnvelope;
+use entelix_core::InterruptionKind;
 use entelix_core::RenderedForLlm;
 use entelix_core::TenantId;
+use entelix_core::ToolErrorKind;
 use entelix_core::UsageSnapshot;
 use entelix_core::ir::ToolResultContent;
 use entelix_session::GraphEvent;
+
+/// Cause of an `AgentEvent::Failed` event — the typed discriminator
+/// dashboards split on instead of pattern-matching the inner `Error`.
+///
+/// Variants are populated from [`Self::from_error`] at the single
+/// `Failed`-emit site inside `Agent::execute`. Every classifier arm
+/// maps to exactly one variant; the `_` catch-all required by
+/// `Error`'s `#[non_exhaustive]` shape routes to
+/// [`Self::Unclassified`] *with* a `tracing::warn!` so SDK-version
+/// drift surfaces as its own dashboard bucket (not absorbed into
+/// the legitimate [`Self::Internal`] count) and as an operator log
+/// line — invariant 15: no silent fallback that masks the drift.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FailureKind {
+    /// A classified tool failure was escalated to terminal by
+    /// `ToolErrorPolicyLayer`. Carries the matched
+    /// [`ToolErrorKind`] (the operator's policy input) and the
+    /// dispatched tool's name so dashboards can split
+    /// "BigQuery auth rotated" from "Salesforce quota cap reached"
+    /// without joining against a separate event.
+    ToolErrorTerminal {
+        /// Classified kind of the underlying tool error.
+        kind: ToolErrorKind,
+        /// Name of the tool that produced the failure.
+        tool_name: String,
+    },
+    /// `RunBudget` axis cap fired — operator-class throttling rather
+    /// than tool / model failure.
+    UsageLimitExceeded,
+    /// `ExecutionContext` cancellation token fired.
+    Cancelled,
+    /// `ExecutionContext` deadline hit.
+    DeadlineExceeded,
+    /// Model call failed at transport, codec, or auth layer. The
+    /// model never produced a complete turn.
+    ModelDispatch,
+    /// Caller / programmer-error category: invalid request shape,
+    /// schema mismatch, internal config drift, JSON serialisation
+    /// failure at an entelix-managed boundary. Distinct from
+    /// [`Self::ToolErrorTerminal`] carrying
+    /// `kind == ToolErrorKind::Internal` — that variant is
+    /// operator-policy-driven (the operator chose to terminate on
+    /// the `Internal` bucket); this one is the raw programmer
+    /// signal.
+    Internal,
+    /// `Error` variant the classifier does not recognise — landed
+    /// in `entelix-core` without a paired classifier arm here.
+    /// Surfaces as its own dashboard bucket so SDK upgrades that
+    /// introduce a new `Error` shape are immediately visible
+    /// without polluting the [`Self::Internal`] count. Operator
+    /// action: update [`Self::from_error`] to classify the new
+    /// variant explicitly.
+    Unclassified,
+}
+
+impl FailureKind {
+    /// Classify an `Error` into a `FailureKind`. Used at the single
+    /// `AgentEvent::Failed` emit site so the event's `kind` field
+    /// stays in sync with the typed error returned to the caller.
+    ///
+    /// `Error::Interrupted` is **not** classified here — the agent
+    /// run loop routes it through [`AgentEvent::Interrupted`]
+    /// instead of `Failed`, because HITL pause-and-resume is
+    /// resumable and "failure" semantics would pollute dashboards.
+    /// Reaching the catch-all with `Error::Interrupted` means the
+    /// run loop missed it, which is the same SDK-drift signal as
+    /// any other unrecognised variant.
+    ///
+    /// `Error` is `#[non_exhaustive]` so a `_` arm is mandatory —
+    /// the arm routes to [`Self::Unclassified`] (not
+    /// [`Self::Internal`]) so SDK-version drift surfaces as a
+    /// distinct dashboard bucket rather than masquerading as a
+    /// programmer-error.
+    #[must_use]
+    pub fn from_error(err: &Error) -> Self {
+        match err {
+            Error::ToolErrorTerminal {
+                kind, tool_name, ..
+            } => Self::ToolErrorTerminal {
+                kind: *kind,
+                tool_name: tool_name.clone(),
+            },
+            Error::UsageLimitExceeded(_) => Self::UsageLimitExceeded,
+            Error::Cancelled => Self::Cancelled,
+            Error::DeadlineExceeded => Self::DeadlineExceeded,
+            Error::Provider { .. } | Error::Auth(_) | Error::ModelRetry { .. } => {
+                Self::ModelDispatch
+            }
+            Error::InvalidRequest(_) | Error::Config(_) | Error::Serde(_) => Self::Internal,
+            other => {
+                tracing::warn!(
+                    target: "entelix_agents::failure_kind",
+                    error = ?other,
+                    "FailureKind::from_error catalog drift — add an explicit classifier arm"
+                );
+                Self::Unclassified
+            }
+        }
+    }
+
+    /// Stable snake-case identifier surfaced through OTel
+    /// (`entelix.failure.kind`), structured logs, and dashboards.
+    /// Renaming a value is a breaking change for downstream
+    /// consumers keying off the string.
+    #[must_use]
+    pub const fn wire_id(&self) -> &'static str {
+        match self {
+            Self::ToolErrorTerminal { .. } => "tool_error_terminal",
+            Self::UsageLimitExceeded => "usage_limit_exceeded",
+            Self::Cancelled => "cancelled",
+            Self::DeadlineExceeded => "deadline_exceeded",
+            Self::ModelDispatch => "model_dispatch",
+            Self::Internal => "internal",
+            Self::Unclassified => "unclassified",
+        }
+    }
+}
 
 /// Runtime events emitted by the agent during a single
 /// `execute` / `execute_stream` call.
@@ -160,6 +312,13 @@ pub enum AgentEvent<S> {
         /// one `Copy` value instead of pattern-matching the inner
         /// error variant. Patch-version-stable.
         envelope: ErrorEnvelope,
+        /// Classified [`ToolErrorKind`] (`ToolErrorKind::classify`
+        /// of the inner error). Dashboards split error volumes by
+        /// kind without re-classifying from the envelope; the
+        /// reasoning-loop layer reads the same classification to
+        /// decide whether to escalate to terminal
+        /// (`ToolErrorPolicyLayer`).
+        kind: ToolErrorKind,
         /// Wall-clock duration measured by the layer.
         duration_ms: u64,
     },
@@ -180,6 +339,41 @@ pub enum AgentEvent<S> {
         /// the field roster. Replay / audit / metric / SSE consumers
         /// route off this field instead of parsing `error` prose.
         envelope: ErrorEnvelope,
+        /// Typed cause discriminator — `ToolErrorTerminal {kind, ..}`,
+        /// `UsageLimitExceeded`, `Cancelled`, `DeadlineExceeded`,
+        /// `ModelDispatch`, `Internal`. Dashboards split
+        /// "operator-class failure caught early" from "model dispatch
+        /// transport blip" without parsing `error` prose. Populated
+        /// by [`FailureKind::from_error`] at the emit site.
+        kind: FailureKind,
+    },
+
+    /// Run paused at a [`crate::Error::Interrupted`] raise — a HITL
+    /// gate, a scheduled `interrupt_before` / `interrupt_after`, or
+    /// any tool / graph node calling `interrupt(payload)`. Distinct
+    /// from `Failed` because the run is **resumable** — the runtime
+    /// has persisted a checkpoint at the pre-interrupt state and the
+    /// caller continues via `CompiledGraph::resume_with(Command)`.
+    /// Dashboards split "human waiting" from "run failed" without
+    /// pattern-matching the inner error.
+    ///
+    /// `Caller`-facing streams additionally surface the typed
+    /// `Error::Interrupted` via `Result::Err` after this event;
+    /// sinks see only this event.
+    Interrupted {
+        /// Run correlation id.
+        run_id: String,
+        /// Tenant scope this event belongs to (see `Started`).
+        tenant_id: TenantId,
+        /// Typed reason — `Custom` for operator-defined pauses,
+        /// `ApprovalPending { tool_use_id }` for tool-approval
+        /// pauses raised by `ApprovalLayer`, `ScheduledPause` for
+        /// `interrupt_before` / `interrupt_after` graph schedules.
+        kind: InterruptionKind,
+        /// Operator free-form data describing what the resumer needs
+        /// to know — `Value::Null` for typed kinds, carrier for
+        /// `Custom`.
+        payload: Value,
     },
 
     /// Run terminated successfully with the agent's terminal state.
@@ -264,9 +458,16 @@ impl<S> AgentEvent<S> {
             // Lifecycle / approval markers are runtime-only — the
             // audit log records the actual `ToolCall` / `ToolResult`
             // pair, not the surrounding gate decisions.
+            // Lifecycle markers are runtime-only — the durable
+            // audit channel for `Interrupted` rides
+            // `AuditSink::record_interrupted` fired by the graph
+            // dispatch loop, so an AgentEventSink consumer that
+            // routes every event through this projection cannot
+            // double-write `GraphEvent::Interrupt`.
             Self::Started { .. }
             | Self::Complete { .. }
             | Self::Failed { .. }
+            | Self::Interrupted { .. }
             | Self::ToolCallApproved { .. }
             | Self::ToolCallDenied { .. } => None,
             Self::ToolStart {
@@ -404,6 +605,7 @@ impl<S> AgentEvent<S> {
                 error,
                 error_for_llm,
                 envelope,
+                kind,
                 duration_ms,
             } => AgentEvent::ToolError {
                 run_id,
@@ -414,6 +616,7 @@ impl<S> AgentEvent<S> {
                 error,
                 error_for_llm,
                 envelope,
+                kind,
                 duration_ms,
             },
             Self::Failed {
@@ -421,11 +624,24 @@ impl<S> AgentEvent<S> {
                 tenant_id,
                 error,
                 envelope,
+                kind,
             } => AgentEvent::Failed {
                 run_id,
                 tenant_id,
                 error,
                 envelope,
+                kind,
+            },
+            Self::Interrupted {
+                run_id,
+                tenant_id,
+                kind,
+                payload,
+            } => AgentEvent::Interrupted {
+                run_id,
+                tenant_id,
+                kind,
+                payload,
             },
             Self::Complete {
                 run_id,
@@ -498,6 +714,7 @@ mod tests {
             tenant_id: tenant,
             error: "boom".into(),
             envelope: entelix_core::Error::config("boom").envelope(),
+            kind: FailureKind::Internal,
         };
         assert!(started.to_graph_event(ts()).is_none());
         assert!(complete.to_graph_event(ts()).is_none());
@@ -578,6 +795,7 @@ mod tests {
         // the real boundary instead of stubbing past it.
         let source = Error::provider_http(503, "vendor down");
         let envelope = source.envelope();
+        let kind = ToolErrorKind::classify(&source);
         let llm_facing = source.for_llm();
         let event: AgentEvent<u32> = AgentEvent::ToolError {
             run_id: "r1".into(),
@@ -593,6 +811,7 @@ mod tests {
             // identifiers. The audit projection picks this.
             error_for_llm: llm_facing,
             envelope,
+            kind,
             duration_ms: 7,
         };
         let projected = event.to_graph_event(ts()).unwrap();

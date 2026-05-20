@@ -134,6 +134,42 @@ companion crates.
   pricing)` (single row); both serialise through the same write lock so
   concurrent admin writers cannot tear the table.
 
+### Termination axes
+
+Five typed short-circuit signals exit a reasoning loop without further LLM
+prompting. Each rides on a distinct `Error` variant so dispatch code branches
+on a typed signal rather than parsing prose. The recipe loop's dispatch node
+catches each by name (`Error::Interrupted` precedent at `react_agent.rs`);
+`Agent::execute` routes the terminal signal to one of three mutually
+exclusive lifecycle events — `AgentEvent::Complete`, `AgentEvent::Failed`
+(carries `kind: FailureKind`), or `AgentEvent::Interrupted` (carries
+`kind: InterruptionKind`, payload, **resumable**).
+
+| Signal | Trigger | `Error` variant | Terminal event | `FailureKind` | Resume? |
+|---|---|---|---|---|---|
+| Cancellation | `ExecutionContext::cancellation` fires | `Error::Cancelled` | `Failed` | `Cancelled` | No |
+| Deadline | `ExecutionContext::deadline` hit | `Error::DeadlineExceeded` | `Failed` | `DeadlineExceeded` | No |
+| HITL pause | `interrupt(payload)` / `ApprovalLayer` | `Error::Interrupted { kind, payload }` | `Interrupted` | — | Yes (via `Command`) |
+| Budget breach | `RunBudget` axis cap | `Error::UsageLimitExceeded(breach)` | `Failed` | `UsageLimitExceeded` | No |
+| Operator policy | `ToolErrorPolicyLayer` escalation | `Error::ToolErrorTerminal { kind, tool_name, source }` | `Failed` | `ToolErrorTerminal { kind, tool_name }` | No |
+
+`Interrupted` is the only resumable terminal signal — `AgentEvent::Interrupted`
+rides a dedicated lifecycle slot so dashboards counting `Failed` see genuine
+failures only, and counting `Interrupted` sees runs awaiting human action.
+
+Operator policy termination is opt-in: `ToolErrorPolicy::operator_safe()`
+escalates `Auth | Quota | Permanent` by default. `Internal` is excluded
+because `ToolErrorKind::classify`'s catch-all routes unknown future `Error`
+variants there — including it in the default would silently terminate runs
+on every new variant that ships without an explicit classifier arm.
+Operators that want the catch-all behaviour opt in explicitly via
+`.add_terminal_kind(ToolErrorKind::Internal)`.
+
+The `ToolErrorPolicyLayer` short-circuits `Cancelled` / `DeadlineExceeded` /
+`Interrupted` / `ModelRetry` before classification so they never reroute
+through the terminal channel even when the operator's policy includes the
+`Internal` catch-all.
+
 ## Security
 
 - First-party crates do not perform filesystem or shell syscalls. Sandboxed

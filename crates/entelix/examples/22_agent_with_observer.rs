@@ -93,11 +93,13 @@ async fn main() -> Result<()> {
                 tenant_id,
                 error,
                 envelope,
+                kind,
             } => {
                 println!(
-                    "Failed    | run_id={run_id} tenant={tenant_id} wire={code} class={class} error={error}",
+                    "Failed    | run_id={run_id} tenant={tenant_id} wire={code} class={class} cause={cause} error={error}",
                     code = envelope.wire_code,
                     class = envelope.wire_class,
+                    cause = kind.wire_id(),
                 );
             }
             other => println!("{other:?}"),

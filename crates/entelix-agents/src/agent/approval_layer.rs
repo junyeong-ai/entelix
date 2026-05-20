@@ -418,17 +418,25 @@ where
                     // decision attached to ctx — the override-lookup
                     // branch above short-circuits without re-asking
                     // the approver.
-                    Err(Error::Interrupted {
-                        kind: InterruptionKind::ApprovalPending {
-                            tool_use_id: tool_use_id.clone(),
-                        },
-                        payload: json!({
-                            "run_id": run_id,
-                            "tool_use_id": tool_use_id,
-                            "tool": tool_name,
-                            "input": input,
-                        }),
-                    })
+                    //
+                    // ApprovalLayer is the originator of this
+                    // interrupt, so it emits the durable audit
+                    // record. Outer graph layers that catch the
+                    // propagation do not re-record (see compiled.rs
+                    // catch-site comment).
+                    let kind = InterruptionKind::ApprovalPending {
+                        tool_use_id: tool_use_id.clone(),
+                    };
+                    let payload = json!({
+                        "run_id": run_id,
+                        "tool_use_id": tool_use_id,
+                        "tool": tool_name,
+                        "input": input,
+                    });
+                    if let Some(handle) = invocation.ctx.audit_sink() {
+                        handle.as_sink().record_interrupted(&kind, &payload);
+                    }
+                    Err(Error::Interrupted { kind, payload })
                 }
                 // `ApprovalDecision` is `#[non_exhaustive]` — surface
                 // any future variant the layer doesn't yet wire as a
@@ -661,6 +669,67 @@ mod tests {
             }
             other => panic!("expected Interrupted, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn await_external_emits_record_interrupted_at_originator() {
+        // ApprovalLayer is the originator of the ApprovalPending
+        // interrupt — durable audit fires here, not at the graph
+        // catch site, so a nested sub-agent that runs through this
+        // layer produces exactly one audit record regardless of
+        // graph nesting depth.
+        use entelix_core::{AuditSink, AuditSinkHandle};
+        use parking_lot::Mutex;
+        use std::sync::Arc as StdArc;
+
+        #[derive(Default)]
+        struct CapturingSink {
+            interrupts: Mutex<Vec<(InterruptionKind, serde_json::Value)>>,
+        }
+        impl AuditSink for CapturingSink {
+            fn record_sub_agent_invoked(&self, _agent_id: &str, _sub_thread_id: &str) {}
+            fn record_agent_handoff(&self, _from: Option<&str>, _to: &str) {}
+            fn record_interrupted(&self, kind: &InterruptionKind, payload: &serde_json::Value) {
+                self.interrupts.lock().push((kind.clone(), payload.clone()));
+            }
+            fn record_resumed(&self, _from_checkpoint: &str) {}
+            fn record_memory_recall(&self, _tier: &str, _ns: &str, _hits: usize) {}
+            fn record_usage_limit_exceeded(&self, _b: &entelix_core::UsageLimitBreach) {}
+            fn record_context_compacted(&self, _d: usize, _r: usize) {}
+            fn record_tool_error_terminal(
+                &self,
+                _kind: entelix_core::ToolErrorKind,
+                _tool_name: &str,
+            ) {
+            }
+        }
+
+        let approver: Arc<dyn Approver> = Arc::new(AlwaysAwait);
+        let registry = ToolRegistry::new()
+            .layer(ApprovalLayer::new(approver))
+            .register(Arc::new(EchoTool::new()))
+            .unwrap();
+        let sink = StdArc::new(CapturingSink::default());
+        let ctx = ExecutionContext::new()
+            .with_audit_sink(AuditSinkHandle::new(sink.clone() as StdArc<dyn AuditSink>));
+        let _ = registry
+            .dispatch("tu-1", "echo", json!({"x": 1}), &ctx)
+            .await
+            .unwrap_err();
+        // Snapshot the captured records under the guard, then
+        // assert on owned data — the lock releases at the end of
+        // the binding's RHS so subsequent assertions never touch
+        // the mutex.
+        let recorded: Vec<(InterruptionKind, serde_json::Value)> = sink.interrupts.lock().clone();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "exactly one record_interrupted at originator"
+        );
+        assert!(matches!(
+            recorded[0].0,
+            InterruptionKind::ApprovalPending { .. }
+        ));
     }
 
     #[tokio::test]

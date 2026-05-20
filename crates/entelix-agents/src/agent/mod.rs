@@ -68,7 +68,7 @@ pub use self::approver::{
     AlwaysApprove, ApprovalDecision, ApprovalRequest, Approver, ChannelApprover,
     ChannelApproverConfig, PendingApproval,
 };
-pub use self::event::AgentEvent;
+pub use self::event::{AgentEvent, FailureKind};
 pub use self::mode::ExecutionMode;
 pub use self::observer::{AgentObserver, DynObserver};
 pub use self::result::AgentRunResult;
@@ -214,9 +214,10 @@ where
         // sink emissions, not tracing spans, so they live
         // outside the instrumented future without losing
         // observability.
+        let run_span = self.run_span(&run_id, ctx);
         let outcome = self
             .run_inner(input, run_id.clone(), ctx)
-            .instrument(self.run_span(&run_id, ctx))
+            .instrument(run_span.clone())
             .await;
         match outcome {
             Ok(result) => {
@@ -231,6 +232,24 @@ where
                 Ok(result)
             }
             Err(err) => {
+                // `Interrupted` is resumable, not a failure — emit
+                // the dedicated lifecycle event instead of `Failed`
+                // so dashboards split "human waiting" from genuine
+                // failure and the lifecycle contract ("exactly one
+                // of Complete / Failed / Interrupted") stays
+                // honoured.
+                if let entelix_core::Error::Interrupted { kind, payload } = &err {
+                    let _ = self
+                        .sink
+                        .send(AgentEvent::Interrupted {
+                            run_id,
+                            tenant_id: ctx.tenant_id().clone(),
+                            kind: kind.clone(),
+                            payload: payload.clone(),
+                        })
+                        .await;
+                    return Err(err);
+                }
                 if let entelix_core::Error::UsageLimitExceeded(breach) = &err
                     && let Some(handle) = ctx.audit_sink()
                 {
@@ -240,6 +259,12 @@ where
                 // errors (dropped receiver), swallow the secondary
                 // error so the original surfaces unchanged.
                 let envelope = err.envelope();
+                let kind = crate::agent::event::FailureKind::from_error(&err);
+                // Stamp the typed cause onto the agent-run span so
+                // OTel dashboards split failures without parsing the
+                // error prose. Field declared as `Empty` placeholder
+                // in `run_span` — recording now populates it.
+                run_span.record("entelix.failure.kind", kind.wire_id());
                 let _ = self
                     .sink
                     .send(AgentEvent::Failed {
@@ -247,6 +272,7 @@ where
                         tenant_id: ctx.tenant_id().clone(),
                         error: err.to_string(),
                         envelope,
+                        kind,
                     })
                     .await;
                 Err(err)
@@ -284,6 +310,11 @@ where
             entelix.agent.usage.cost = tracing::field::Empty,
             entelix.usage.requests = tracing::field::Empty,
             entelix.usage.tool_calls = tracing::field::Empty,
+            // Populated on the Err branch by `execute_inner` —
+            // surfaces `FailureKind::wire_id` so dashboards key
+            // off the typed cause without parsing the error prose.
+            // Runs that complete successfully leave the field empty.
+            entelix.failure.kind = tracing::field::Empty,
         )
     }
 
@@ -480,9 +511,10 @@ where
             // stay outside the span; they're sink-only, not
             // tracing events.
             let tenant_id = inner_ctx.tenant_id().clone();
+            let run_span = self.run_span(&run_id, inner_ctx);
             let outcome = self
                 .run_inner(input, run_id.clone(), inner_ctx)
-                .instrument(self.run_span(&run_id, inner_ctx))
+                .instrument(run_span.clone())
                 .await;
             // `scoped` lives at least until here — the borrow above is
             // valid for the whole stream body.
@@ -499,16 +531,42 @@ where
                     yield Ok(complete);
                 }
                 Err(err) => {
-                    let envelope = err.envelope();
-                    let failed = AgentEvent::Failed {
-                        run_id,
-                        tenant_id,
-                        error: err.to_string(),
-                        envelope,
-                    };
-                    let _ = self.sink.send(failed.clone()).await;
-                    yield Ok(failed);
-                    yield Err(err);
+                    // `Interrupted` is resumable, not a failure —
+                    // emit the dedicated lifecycle event so the
+                    // streaming surface matches `execute`'s
+                    // semantics (lifecycle contract: one of
+                    // Complete / Failed / Interrupted per run).
+                    if let entelix_core::Error::Interrupted { kind, payload } = &err {
+                        let interrupted = AgentEvent::Interrupted {
+                            run_id,
+                            tenant_id,
+                            kind: kind.clone(),
+                            payload: payload.clone(),
+                        };
+                        let _ = self.sink.send(interrupted.clone()).await;
+                        yield Ok(interrupted);
+                        yield Err(err);
+                    } else {
+                        let envelope = err.envelope();
+                        let kind = crate::agent::event::FailureKind::from_error(&err);
+                        // Stamp the typed cause onto the agent-run
+                        // span so streaming OTel consumers see the
+                        // same `entelix.failure.kind` attribute as
+                        // the sync `execute` path emits —
+                        // agent-run span semantics stay symmetric
+                        // across one-shot and streaming dispatch.
+                        run_span.record("entelix.failure.kind", kind.wire_id());
+                        let failed = AgentEvent::Failed {
+                            run_id,
+                            tenant_id,
+                            error: err.to_string(),
+                            envelope,
+                            kind,
+                        };
+                        let _ = self.sink.send(failed.clone()).await;
+                        yield Ok(failed);
+                        yield Err(err);
+                    }
                 }
             }
         }

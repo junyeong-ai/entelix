@@ -28,6 +28,7 @@ pub entelix_session::GraphEvent::Error::class: alloc::string::String
 pub entelix_session::GraphEvent::Error::message: alloc::string::String
 pub entelix_session::GraphEvent::Error::timestamp: chrono::datetime::DateTime<chrono::offset::utc::Utc>
 pub entelix_session::GraphEvent::Interrupt
+pub entelix_session::GraphEvent::Interrupt::interruption_kind: entelix_core::interruption::InterruptionKind
 pub entelix_session::GraphEvent::Interrupt::payload: serde_json::value::Value
 pub entelix_session::GraphEvent::Interrupt::timestamp: chrono::datetime::DateTime<chrono::offset::utc::Utc>
 pub entelix_session::GraphEvent::MemoryRecall
@@ -54,6 +55,10 @@ pub entelix_session::GraphEvent::ToolCall::id: alloc::string::String
 pub entelix_session::GraphEvent::ToolCall::input: serde_json::value::Value
 pub entelix_session::GraphEvent::ToolCall::name: alloc::string::String
 pub entelix_session::GraphEvent::ToolCall::timestamp: chrono::datetime::DateTime<chrono::offset::utc::Utc>
+pub entelix_session::GraphEvent::ToolErrorTerminal
+pub entelix_session::GraphEvent::ToolErrorTerminal::error_kind: entelix_core::tools::error_kind::ToolErrorKind
+pub entelix_session::GraphEvent::ToolErrorTerminal::timestamp: chrono::datetime::DateTime<chrono::offset::utc::Utc>
+pub entelix_session::GraphEvent::ToolErrorTerminal::tool_name: alloc::string::String
 pub entelix_session::GraphEvent::ToolResult
 pub entelix_session::GraphEvent::ToolResult::content: entelix_core::ir::content::ToolResultContent
 pub entelix_session::GraphEvent::ToolResult::is_error: bool
@@ -168,9 +173,11 @@ pub fn entelix_session::SessionAuditSink::fmt(&self, f: &mut core::fmt::Formatte
 impl entelix_core::audit::AuditSink for entelix_session::SessionAuditSink
 pub fn entelix_session::SessionAuditSink::record_agent_handoff(&self, from: core::option::Option<&str>, to: &str)
 pub fn entelix_session::SessionAuditSink::record_context_compacted(&self, dropped_chars: usize, retained_chars: usize)
+pub fn entelix_session::SessionAuditSink::record_interrupted(&self, kind: &entelix_core::interruption::InterruptionKind, payload: &serde_json::value::Value)
 pub fn entelix_session::SessionAuditSink::record_memory_recall(&self, tier: &str, namespace_key: &str, hits: usize)
 pub fn entelix_session::SessionAuditSink::record_resumed(&self, from_checkpoint: &str)
 pub fn entelix_session::SessionAuditSink::record_sub_agent_invoked(&self, agent_id: &str, sub_thread_id: &str)
+pub fn entelix_session::SessionAuditSink::record_tool_error_terminal(&self, kind: entelix_core::tools::error_kind::ToolErrorKind, tool_name: &str)
 pub fn entelix_session::SessionAuditSink::record_usage_limit_exceeded(&self, breach: &entelix_core::run_budget::UsageLimitBreach)
 impl core::marker::Freeze for entelix_session::SessionAuditSink
 impl core::marker::Send for entelix_session::SessionAuditSink

@@ -69,7 +69,7 @@ pub use entelix_agents::{
     AlwaysApprove, ApprovalLayer, ApprovalRequest, ApprovalService, Approver, BroadcastSink,
     CaptureSink, ChannelApprover, ChannelApproverConfig, ChannelSink, ChatState,
     DEFAULT_SUMMARY_KEEP_RECENT_TURNS, DEFAULT_SUMMARY_SYSTEM_PROMPT, DroppingSink, DynObserver,
-    EffectGate, ExecutionMode, FailOpenSink, FanOutSink, MessageRunnableCompactionExt,
+    EffectGate, ExecutionMode, FailOpenSink, FailureKind, FanOutSink, MessageRunnableCompactionExt,
     PendingApproval, ReActAgentBuilder, ReActState, RunnableCompacting,
     RunnableToSummarizerAdapter, StateErasureSink, Subagent, SubagentBuilder, SubagentMetadata,
     SubagentTool, SummaryCompactor, SupervisorDecision, SupervisorState, ToolApprovalEventSink,

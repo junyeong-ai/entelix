@@ -44,6 +44,7 @@ use tower::{Layer, Service, ServiceExt};
 
 use entelix_core::CurrentToolInvocation;
 use entelix_core::LlmRenderable;
+use entelix_core::ToolErrorKind;
 use entelix_core::error::{Error, Result};
 use entelix_core::service::ToolInvocation;
 
@@ -221,6 +222,7 @@ where
                 }
                 (Err(err), Some(rid)) => {
                     let envelope = err.envelope();
+                    let kind = ToolErrorKind::classify(err);
                     let _ = sink
                         .send(AgentEvent::ToolError {
                             run_id: rid,
@@ -231,6 +233,7 @@ where
                             error: err.to_string(),
                             error_for_llm: err.for_llm(),
                             envelope,
+                            kind,
                             duration_ms,
                         })
                         .await;

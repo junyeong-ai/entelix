@@ -501,3 +501,111 @@ async fn tower_layer_compiles_with_oneshot_path() {
     );
     let _ = svc.oneshot(inv).await.unwrap();
 }
+
+fn interrupted_runnable() -> impl Runnable<i32, i32> {
+    RunnableLambda::new(|_n: i32, _ctx| async move {
+        entelix_core::interrupt::<i32>(json!({"awaiting": "human"}))
+    })
+}
+
+#[tokio::test]
+async fn interrupted_run_emits_interrupted_event_not_failed_sync() {
+    // `Error::Interrupted` is resumable; the agent run loop must
+    // route it through the dedicated `AgentEvent::Interrupted`
+    // lifecycle event rather than `Failed` so dashboards split
+    // "human waiting" from "run failed" without pattern-matching
+    // the inner error.
+    let sink = CaptureSink::<i32>::new();
+    let agent = Agent::<i32>::builder()
+        .with_name("interrupt")
+        .with_runnable(interrupted_runnable())
+        .add_sink(sink.clone())
+        .build()
+        .unwrap();
+
+    let err = agent
+        .execute(0, &ExecutionContext::new())
+        .await
+        .expect_err("interrupted run must surface the typed error to the caller");
+    assert!(
+        matches!(err, Error::Interrupted { .. }),
+        "caller still receives the typed Interrupted error"
+    );
+
+    let events = sink.events();
+    assert_eq!(events.len(), 2, "Started + Interrupted, no Failed");
+    assert!(matches!(events[0], AgentEvent::Started { .. }));
+    assert!(
+        matches!(events[1], AgentEvent::Interrupted { .. }),
+        "second event must be Interrupted (not Failed), got {:?}",
+        events[1]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Failed { .. })),
+        "Failed must NOT fire for an interrupted run"
+    );
+}
+
+#[tokio::test]
+async fn interrupted_lifecycle_event_has_no_audit_projection() {
+    // `AgentEvent::Interrupted` is runtime telemetry only — durable
+    // audit fires from the graph dispatch loop's
+    // `AuditSink::record_interrupted` call (see
+    // `entelix-graph::CompiledGraph::execute_loop_inner`). This
+    // split prevents double-emit when an operator wires both an
+    // `AgentEventSink` consumer that calls `to_graph_event` and a
+    // `SessionAuditSink` that captures the same pause from the
+    // graph side.
+    use chrono::TimeZone;
+    use entelix_core::InterruptionKind;
+
+    let event: AgentEvent<i32> = AgentEvent::Interrupted {
+        run_id: "r1".into(),
+        tenant_id: entelix_core::TenantId::new("t-test"),
+        kind: InterruptionKind::ApprovalPending {
+            tool_use_id: "tu-1".into(),
+        },
+        payload: json!({"prompt": "approve?"}),
+    };
+    let ts = chrono::Utc.with_ymd_and_hms(2026, 5, 20, 12, 0, 0).unwrap();
+    assert!(
+        event.to_graph_event(ts).is_none(),
+        "Interrupted is a lifecycle marker — durable audit rides AuditSink::record_interrupted"
+    );
+}
+
+#[tokio::test]
+async fn interrupted_run_emits_interrupted_event_not_failed_stream() {
+    use futures::StreamExt;
+    let sink = CaptureSink::<i32>::new();
+    let agent = Agent::<i32>::builder()
+        .with_name("interrupt_stream")
+        .with_runnable(interrupted_runnable())
+        .add_sink(sink.clone())
+        .build()
+        .unwrap();
+
+    let mut yielded: Vec<Result<AgentEvent<i32>>> = Vec::new();
+    let ctx = ExecutionContext::new();
+    let mut stream = Box::pin(agent.execute_stream(0, &ctx));
+    while let Some(item) = stream.next().await {
+        yielded.push(item);
+    }
+
+    // Order: Started (Ok), Interrupted (Ok), Err(Interrupted).
+    assert_eq!(yielded.len(), 3);
+    assert!(matches!(&yielded[0], Ok(AgentEvent::Started { .. })));
+    assert!(matches!(&yielded[1], Ok(AgentEvent::Interrupted { .. })));
+    assert!(matches!(&yielded[2], Err(Error::Interrupted { .. })));
+
+    // Sink mirrors the caller stream — no Failed leaked.
+    let events = sink.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Failed { .. })),
+        "Failed must NOT fire for an interrupted streaming run"
+    );
+}

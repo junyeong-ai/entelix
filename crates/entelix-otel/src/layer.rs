@@ -26,6 +26,7 @@ use entelix_core::ir::{ModelResponse, StopReason};
 use entelix_core::service::{
     ModelInvocation, ModelStream, StreamingModelInvocation, ToolInvocation,
 };
+use entelix_core::tools::ToolErrorKind;
 
 use crate::metrics::{GenAiMetrics, OperationKind};
 
@@ -604,6 +605,15 @@ where
                     );
                 }
                 Err(err) => {
+                    // `ToolErrorPolicyLayer` escalates classified
+                    // failures into `Error::ToolErrorTerminal`. We
+                    // surface the typed classification + terminal
+                    // flag so dashboards split "loop terminated by
+                    // operator policy" from "model retried itself
+                    // into recursion limit" without re-classifying
+                    // from the error message.
+                    let terminal = matches!(err, Error::ToolErrorTerminal { .. });
+                    let error_kind = ToolErrorKind::classify(err).wire_id();
                     tracing::event!(
                         target: "gen_ai",
                         tracing::Level::ERROR,
@@ -617,6 +627,8 @@ where
                         entelix.cancelled = cancelled,
                         entelix.tenant_id = %tenant,
                         entelix.run_id = run,
+                        entelix.tool.error_kind = error_kind,
+                        entelix.tool.terminal = terminal,
                         "gen_ai.tool.error"
                     );
                 }

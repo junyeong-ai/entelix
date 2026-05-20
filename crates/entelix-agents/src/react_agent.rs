@@ -108,6 +108,16 @@ where
                             Err(Error::Interrupted { kind, payload }) => {
                                 return Err(Error::Interrupted { kind, payload });
                             }
+                            // Operator-policy escalation
+                            // (`ToolErrorPolicyLayer`). Distinct from
+                            // `Interrupted` in *why* the loop exits
+                            // (operator-class failure vs HITL pause),
+                            // identical in *how*: propagate the typed
+                            // error to the caller without re-prompting
+                            // the model. `Agent::execute` classifies it
+                            // into `FailureKind::ToolErrorTerminal` for
+                            // the `Failed` event.
+                            Err(e @ Error::ToolErrorTerminal { .. }) => return Err(e),
                             // Invariant #16 — model sees the LLM-facing
                             // rendering (no vendor status, no source
                             // chain). The full error continues to flow

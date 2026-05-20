@@ -108,9 +108,11 @@ impl !core::panic::unwind_safe::UnwindSafe for entelix_core::audit::AuditSinkHan
 pub trait entelix_core::audit::AuditSink: core::marker::Send + core::marker::Sync + 'static
 pub fn entelix_core::audit::AuditSink::record_agent_handoff(&self, from: core::option::Option<&str>, to: &str)
 pub fn entelix_core::audit::AuditSink::record_context_compacted(&self, dropped_chars: usize, retained_chars: usize)
+pub fn entelix_core::audit::AuditSink::record_interrupted(&self, kind: &entelix_core::interruption::InterruptionKind, payload: &serde_json::value::Value)
 pub fn entelix_core::audit::AuditSink::record_memory_recall(&self, tier: &str, namespace_key: &str, hits: usize)
 pub fn entelix_core::audit::AuditSink::record_resumed(&self, from_checkpoint: &str)
 pub fn entelix_core::audit::AuditSink::record_sub_agent_invoked(&self, agent_id: &str, sub_thread_id: &str)
+pub fn entelix_core::audit::AuditSink::record_tool_error_terminal(&self, kind: entelix_core::ToolErrorKind, tool_name: &str)
 pub fn entelix_core::audit::AuditSink::record_usage_limit_exceeded(&self, breach: &entelix_core::run_budget::UsageLimitBreach)
 pub mod entelix_core::auth
 #[non_exhaustive] pub enum entelix_core::auth::AuthError
@@ -698,6 +700,10 @@ pub entelix_core::error::Error::Provider::message: alloc::string::String
 pub entelix_core::error::Error::Provider::retry_after: core::option::Option<core::time::Duration>
 pub entelix_core::error::Error::Provider::source: core::option::Option<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync + 'static)>>
 pub entelix_core::error::Error::Serde(serde_json::error::Error)
+pub entelix_core::error::Error::ToolErrorTerminal
+pub entelix_core::error::Error::ToolErrorTerminal::kind: entelix_core::ToolErrorKind
+pub entelix_core::error::Error::ToolErrorTerminal::source: alloc::boxed::Box<Self>
+pub entelix_core::error::Error::ToolErrorTerminal::tool_name: alloc::string::String
 pub entelix_core::error::Error::UsageLimitExceeded(entelix_core::run_budget::UsageLimitBreach)
 impl entelix_core::error::Error
 pub fn entelix_core::error::Error::config(msg: impl core::convert::Into<alloc::borrow::Cow<'static, str>>) -> Self
@@ -712,6 +718,7 @@ pub fn entelix_core::error::Error::provider_network(message: impl core::convert:
 pub fn entelix_core::error::Error::provider_network_from<E>(err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 pub fn entelix_core::error::Error::provider_tls(message: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn entelix_core::error::Error::provider_tls_from<E>(err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+pub fn entelix_core::error::Error::tool_error_terminal(kind: entelix_core::ToolErrorKind, tool_name: impl core::convert::Into<alloc::string::String>, source: Self) -> Self
 pub fn entelix_core::error::Error::with_retry_after(self, duration: core::time::Duration) -> Self
 pub fn entelix_core::error::Error::with_source<E>(self, err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 impl core::convert::From<entelix_core::auth::AuthError> for entelix_core::error::Error
@@ -2630,6 +2637,12 @@ pub type entelix_core::tools::RetryToolService<Inner>::Future = core::pin::Pin<a
 pub type entelix_core::tools::RetryToolService<Inner>::Response = serde_json::value::Value
 pub fn entelix_core::tools::RetryToolService<Inner>::call(&mut self, invocation: entelix_core::service::ToolInvocation) -> Self::Future
 pub fn entelix_core::tools::RetryToolService<Inner>::poll_ready(&mut self, cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<entelix_core::error::Result<()>>
+impl<Inner> tower_service::Service<entelix_core::service::ToolInvocation> for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::clone::Clone + core::marker::Send + 'static, <Inner as tower_service::Service>::Future: core::marker::Send + 'static
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Error = entelix_core::error::Error
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Future = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<serde_json::value::Value, entelix_core::error::Error>> + core::marker::Send)>>
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Response = serde_json::value::Value
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::call(&mut self, invocation: entelix_core::service::ToolInvocation) -> Self::Future
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::poll_ready(&mut self, cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<entelix_core::error::Result<()>>
 impl<S> tower_service::Service<entelix_core::service::ToolInvocation> for entelix_core::tools::ScopedToolService<S> where S: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::marker::Send + 'static
 pub type entelix_core::tools::ScopedToolService<S>::Error = entelix_core::error::Error
 pub type entelix_core::tools::ScopedToolService<S>::Future = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<serde_json::value::Value, entelix_core::error::Error>> + core::marker::Send)>>
@@ -2670,6 +2683,8 @@ impl<S, Request> entelix_core::service::AlwaysReady<Request> for S where S: towe
 pub fn S::poll_ready_always(_cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::result::Result<(), Self::Error>>
 pub trait entelix_core::service::NamedLayer
 pub fn entelix_core::service::NamedLayer::layer_name(&self) -> &'static str
+impl entelix_core::service::NamedLayer for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::layer_name(&self) -> &'static str
 impl entelix_core::service::NamedLayer for entelix_core::tools::RetryToolLayer
 pub fn entelix_core::tools::RetryToolLayer::layer_name(&self) -> &'static str
 impl entelix_core::service::NamedLayer for entelix_core::tools::ScopedToolLayer
@@ -3063,6 +3078,7 @@ pub entelix_core::tools::ToolErrorKind::Validation
 impl entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::classify(error: &entelix_core::error::Error) -> Self
 pub const fn entelix_core::ToolErrorKind::is_retryable(self) -> bool
+pub const fn entelix_core::ToolErrorKind::wire_id(self) -> &'static str
 impl core::clone::Clone for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::clone(&self) -> entelix_core::ToolErrorKind
 impl core::cmp::Eq for entelix_core::ToolErrorKind
@@ -3070,10 +3086,16 @@ impl core::cmp::PartialEq for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::eq(&self, other: &entelix_core::ToolErrorKind) -> bool
 impl core::fmt::Debug for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
 impl core::marker::Copy for entelix_core::ToolErrorKind
 impl core::marker::StructuralPartialEq for entelix_core::ToolErrorKind
+impl serde_core::ser::Serialize for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for entelix_core::ToolErrorKind
 impl core::marker::Send for entelix_core::ToolErrorKind
 impl core::marker::Sync for entelix_core::ToolErrorKind
@@ -3227,6 +3249,100 @@ impl<S> core::marker::Unpin for entelix_core::tools::ScopedToolService<S> where 
 impl<S> core::marker::UnsafeUnpin for entelix_core::tools::ScopedToolService<S> where S: core::marker::UnsafeUnpin
 impl<S> !core::panic::unwind_safe::RefUnwindSafe for entelix_core::tools::ScopedToolService<S>
 impl<S> !core::panic::unwind_safe::UnwindSafe for entelix_core::tools::ScopedToolService<S>
+pub struct entelix_core::tools::ToolErrorKindSet(_)
+impl entelix_core::ToolErrorKindSet
+pub const fn entelix_core::ToolErrorKindSet::contains(self, kind: entelix_core::ToolErrorKind) -> bool
+pub const fn entelix_core::ToolErrorKindSet::empty() -> Self
+pub const fn entelix_core::ToolErrorKindSet::is_empty(self) -> bool
+pub const fn entelix_core::ToolErrorKindSet::singleton(kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorKindSet::union(self, other: Self) -> Self
+pub const fn entelix_core::ToolErrorKindSet::with(self, kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorKindSet::without(self, kind: entelix_core::ToolErrorKind) -> Self
+impl core::clone::Clone for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::clone(&self) -> entelix_core::ToolErrorKindSet
+impl core::cmp::Eq for entelix_core::ToolErrorKindSet
+impl core::cmp::PartialEq for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::eq(&self, other: &entelix_core::ToolErrorKindSet) -> bool
+impl core::default::Default for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::default() -> entelix_core::ToolErrorKindSet
+impl core::fmt::Debug for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for entelix_core::ToolErrorKindSet
+impl core::marker::StructuralPartialEq for entelix_core::ToolErrorKindSet
+impl core::marker::Freeze for entelix_core::ToolErrorKindSet
+impl core::marker::Send for entelix_core::ToolErrorKindSet
+impl core::marker::Sync for entelix_core::ToolErrorKindSet
+impl core::marker::Unpin for entelix_core::ToolErrorKindSet
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorKindSet
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorKindSet
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorKindSet
+pub struct entelix_core::tools::ToolErrorPolicy
+pub entelix_core::tools::ToolErrorPolicy::terminate_on: entelix_core::ToolErrorKindSet
+impl entelix_core::ToolErrorPolicy
+pub const fn entelix_core::ToolErrorPolicy::add_terminal_kind(self, kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorPolicy::classifies_terminal(self, kind: entelix_core::ToolErrorKind) -> bool
+pub const fn entelix_core::ToolErrorPolicy::new() -> Self
+pub const fn entelix_core::ToolErrorPolicy::operator_safe() -> Self
+impl core::clone::Clone for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::clone(&self) -> entelix_core::ToolErrorPolicy
+impl core::cmp::Eq for entelix_core::ToolErrorPolicy
+impl core::cmp::PartialEq for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::eq(&self, other: &entelix_core::ToolErrorPolicy) -> bool
+impl core::default::Default for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::default() -> entelix_core::ToolErrorPolicy
+impl core::fmt::Debug for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for entelix_core::ToolErrorPolicy
+impl core::marker::StructuralPartialEq for entelix_core::ToolErrorPolicy
+impl core::marker::Freeze for entelix_core::ToolErrorPolicy
+impl core::marker::Send for entelix_core::ToolErrorPolicy
+impl core::marker::Sync for entelix_core::ToolErrorPolicy
+impl core::marker::Unpin for entelix_core::ToolErrorPolicy
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorPolicy
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorPolicy
+pub struct entelix_core::tools::ToolErrorPolicyLayer
+impl entelix_core::ToolErrorPolicyLayer
+pub const entelix_core::ToolErrorPolicyLayer::NAME: &'static str
+pub const fn entelix_core::ToolErrorPolicyLayer::new(policy: entelix_core::ToolErrorPolicy) -> Self
+pub const fn entelix_core::ToolErrorPolicyLayer::policy(&self) -> &entelix_core::ToolErrorPolicy
+impl core::clone::Clone for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::clone(&self) -> entelix_core::ToolErrorPolicyLayer
+impl core::fmt::Debug for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for entelix_core::ToolErrorPolicyLayer
+impl entelix_core::service::NamedLayer for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::layer_name(&self) -> &'static str
+impl<S> tower_layer::Layer<S> for entelix_core::ToolErrorPolicyLayer where S: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::clone::Clone + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::marker::Send + 'static
+pub type entelix_core::ToolErrorPolicyLayer::Service = entelix_core::tools::ToolErrorPolicyService<S>
+pub fn entelix_core::ToolErrorPolicyLayer::layer(&self, inner: S) -> Self::Service
+impl core::marker::Freeze for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Send for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Sync for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Unpin for entelix_core::ToolErrorPolicyLayer
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorPolicyLayer
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorPolicyLayer
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorPolicyLayer
+pub struct entelix_core::tools::ToolErrorPolicyService<Inner>
+impl<Inner: core::clone::Clone> core::clone::Clone for entelix_core::tools::ToolErrorPolicyService<Inner>
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::clone(&self) -> entelix_core::tools::ToolErrorPolicyService<Inner>
+impl<Inner: core::fmt::Debug> core::fmt::Debug for entelix_core::tools::ToolErrorPolicyService<Inner>
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<Inner> tower_service::Service<entelix_core::service::ToolInvocation> for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::clone::Clone + core::marker::Send + 'static, <Inner as tower_service::Service>::Future: core::marker::Send + 'static
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Error = entelix_core::error::Error
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Future = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<serde_json::value::Value, entelix_core::error::Error>> + core::marker::Send)>>
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Response = serde_json::value::Value
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::call(&mut self, invocation: entelix_core::service::ToolInvocation) -> Self::Future
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::poll_ready(&mut self, cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<entelix_core::error::Result<()>>
+impl<Inner> core::marker::Freeze for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::marker::Freeze
+impl<Inner> core::marker::Send for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::marker::Send
+impl<Inner> core::marker::Sync for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::marker::Sync
+impl<Inner> core::marker::Unpin for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::marker::Unpin
+impl<Inner> core::marker::UnsafeUnpin for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::marker::UnsafeUnpin
+impl<Inner> core::panic::unwind_safe::RefUnwindSafe for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::panic::unwind_safe::RefUnwindSafe
+impl<Inner> core::panic::unwind_safe::UnwindSafe for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: core::panic::unwind_safe::UnwindSafe
 #[non_exhaustive] pub struct entelix_core::tools::ToolMetadata
 pub entelix_core::tools::ToolMetadata::description: alloc::string::String
 pub entelix_core::tools::ToolMetadata::effect: entelix_core::tools::ToolEffect
@@ -3608,6 +3724,10 @@ pub entelix_core::Error::Provider::message: alloc::string::String
 pub entelix_core::Error::Provider::retry_after: core::option::Option<core::time::Duration>
 pub entelix_core::Error::Provider::source: core::option::Option<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync + 'static)>>
 pub entelix_core::Error::Serde(serde_json::error::Error)
+pub entelix_core::Error::ToolErrorTerminal
+pub entelix_core::Error::ToolErrorTerminal::kind: entelix_core::ToolErrorKind
+pub entelix_core::Error::ToolErrorTerminal::source: alloc::boxed::Box<Self>
+pub entelix_core::Error::ToolErrorTerminal::tool_name: alloc::string::String
 pub entelix_core::Error::UsageLimitExceeded(entelix_core::run_budget::UsageLimitBreach)
 impl entelix_core::error::Error
 pub fn entelix_core::error::Error::config(msg: impl core::convert::Into<alloc::borrow::Cow<'static, str>>) -> Self
@@ -3622,6 +3742,7 @@ pub fn entelix_core::error::Error::provider_network(message: impl core::convert:
 pub fn entelix_core::error::Error::provider_network_from<E>(err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 pub fn entelix_core::error::Error::provider_tls(message: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn entelix_core::error::Error::provider_tls_from<E>(err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+pub fn entelix_core::error::Error::tool_error_terminal(kind: entelix_core::ToolErrorKind, tool_name: impl core::convert::Into<alloc::string::String>, source: Self) -> Self
 pub fn entelix_core::error::Error::with_retry_after(self, duration: core::time::Duration) -> Self
 pub fn entelix_core::error::Error::with_source<E>(self, err: E) -> Self where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 impl core::convert::From<entelix_core::auth::AuthError> for entelix_core::error::Error
@@ -3792,6 +3913,7 @@ pub entelix_core::ToolErrorKind::Validation
 impl entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::classify(error: &entelix_core::error::Error) -> Self
 pub const fn entelix_core::ToolErrorKind::is_retryable(self) -> bool
+pub const fn entelix_core::ToolErrorKind::wire_id(self) -> &'static str
 impl core::clone::Clone for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::clone(&self) -> entelix_core::ToolErrorKind
 impl core::cmp::Eq for entelix_core::ToolErrorKind
@@ -3799,10 +3921,16 @@ impl core::cmp::PartialEq for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::eq(&self, other: &entelix_core::ToolErrorKind) -> bool
 impl core::fmt::Debug for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for entelix_core::ToolErrorKind
 pub fn entelix_core::ToolErrorKind::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
 impl core::marker::Copy for entelix_core::ToolErrorKind
 impl core::marker::StructuralPartialEq for entelix_core::ToolErrorKind
+impl serde_core::ser::Serialize for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for entelix_core::ToolErrorKind
+pub fn entelix_core::ToolErrorKind::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for entelix_core::ToolErrorKind
 impl core::marker::Send for entelix_core::ToolErrorKind
 impl core::marker::Sync for entelix_core::ToolErrorKind
@@ -4594,6 +4722,82 @@ impl core::marker::Unpin for entelix_core::tokens::TokenCounterRegistry
 impl core::marker::UnsafeUnpin for entelix_core::tokens::TokenCounterRegistry
 impl !core::panic::unwind_safe::RefUnwindSafe for entelix_core::tokens::TokenCounterRegistry
 impl !core::panic::unwind_safe::UnwindSafe for entelix_core::tokens::TokenCounterRegistry
+pub struct entelix_core::ToolErrorKindSet(_)
+impl entelix_core::ToolErrorKindSet
+pub const fn entelix_core::ToolErrorKindSet::contains(self, kind: entelix_core::ToolErrorKind) -> bool
+pub const fn entelix_core::ToolErrorKindSet::empty() -> Self
+pub const fn entelix_core::ToolErrorKindSet::is_empty(self) -> bool
+pub const fn entelix_core::ToolErrorKindSet::singleton(kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorKindSet::union(self, other: Self) -> Self
+pub const fn entelix_core::ToolErrorKindSet::with(self, kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorKindSet::without(self, kind: entelix_core::ToolErrorKind) -> Self
+impl core::clone::Clone for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::clone(&self) -> entelix_core::ToolErrorKindSet
+impl core::cmp::Eq for entelix_core::ToolErrorKindSet
+impl core::cmp::PartialEq for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::eq(&self, other: &entelix_core::ToolErrorKindSet) -> bool
+impl core::default::Default for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::default() -> entelix_core::ToolErrorKindSet
+impl core::fmt::Debug for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for entelix_core::ToolErrorKindSet
+pub fn entelix_core::ToolErrorKindSet::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for entelix_core::ToolErrorKindSet
+impl core::marker::StructuralPartialEq for entelix_core::ToolErrorKindSet
+impl core::marker::Freeze for entelix_core::ToolErrorKindSet
+impl core::marker::Send for entelix_core::ToolErrorKindSet
+impl core::marker::Sync for entelix_core::ToolErrorKindSet
+impl core::marker::Unpin for entelix_core::ToolErrorKindSet
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorKindSet
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorKindSet
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorKindSet
+pub struct entelix_core::ToolErrorPolicy
+pub entelix_core::ToolErrorPolicy::terminate_on: entelix_core::ToolErrorKindSet
+impl entelix_core::ToolErrorPolicy
+pub const fn entelix_core::ToolErrorPolicy::add_terminal_kind(self, kind: entelix_core::ToolErrorKind) -> Self
+pub const fn entelix_core::ToolErrorPolicy::classifies_terminal(self, kind: entelix_core::ToolErrorKind) -> bool
+pub const fn entelix_core::ToolErrorPolicy::new() -> Self
+pub const fn entelix_core::ToolErrorPolicy::operator_safe() -> Self
+impl core::clone::Clone for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::clone(&self) -> entelix_core::ToolErrorPolicy
+impl core::cmp::Eq for entelix_core::ToolErrorPolicy
+impl core::cmp::PartialEq for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::eq(&self, other: &entelix_core::ToolErrorPolicy) -> bool
+impl core::default::Default for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::default() -> entelix_core::ToolErrorPolicy
+impl core::fmt::Debug for entelix_core::ToolErrorPolicy
+pub fn entelix_core::ToolErrorPolicy::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for entelix_core::ToolErrorPolicy
+impl core::marker::StructuralPartialEq for entelix_core::ToolErrorPolicy
+impl core::marker::Freeze for entelix_core::ToolErrorPolicy
+impl core::marker::Send for entelix_core::ToolErrorPolicy
+impl core::marker::Sync for entelix_core::ToolErrorPolicy
+impl core::marker::Unpin for entelix_core::ToolErrorPolicy
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorPolicy
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorPolicy
+pub struct entelix_core::ToolErrorPolicyLayer
+impl entelix_core::ToolErrorPolicyLayer
+pub const entelix_core::ToolErrorPolicyLayer::NAME: &'static str
+pub const fn entelix_core::ToolErrorPolicyLayer::new(policy: entelix_core::ToolErrorPolicy) -> Self
+pub const fn entelix_core::ToolErrorPolicyLayer::policy(&self) -> &entelix_core::ToolErrorPolicy
+impl core::clone::Clone for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::clone(&self) -> entelix_core::ToolErrorPolicyLayer
+impl core::fmt::Debug for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for entelix_core::ToolErrorPolicyLayer
+impl entelix_core::service::NamedLayer for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::layer_name(&self) -> &'static str
+impl<S> tower_layer::Layer<S> for entelix_core::ToolErrorPolicyLayer where S: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::clone::Clone + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::marker::Send + 'static
+pub type entelix_core::ToolErrorPolicyLayer::Service = entelix_core::tools::ToolErrorPolicyService<S>
+pub fn entelix_core::ToolErrorPolicyLayer::layer(&self, inner: S) -> Self::Service
+impl core::marker::Freeze for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Send for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Sync for entelix_core::ToolErrorPolicyLayer
+impl core::marker::Unpin for entelix_core::ToolErrorPolicyLayer
+impl core::marker::UnsafeUnpin for entelix_core::ToolErrorPolicyLayer
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_core::ToolErrorPolicyLayer
+impl core::panic::unwind_safe::UnwindSafe for entelix_core::ToolErrorPolicyLayer
 pub struct entelix_core::ToolInvocation
 pub entelix_core::ToolInvocation::ctx: entelix_core::context::ExecutionContext
 pub entelix_core::ToolInvocation::input: serde_json::value::Value
@@ -4616,6 +4820,12 @@ pub type entelix_core::tools::RetryToolService<Inner>::Future = core::pin::Pin<a
 pub type entelix_core::tools::RetryToolService<Inner>::Response = serde_json::value::Value
 pub fn entelix_core::tools::RetryToolService<Inner>::call(&mut self, invocation: entelix_core::service::ToolInvocation) -> Self::Future
 pub fn entelix_core::tools::RetryToolService<Inner>::poll_ready(&mut self, cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<entelix_core::error::Result<()>>
+impl<Inner> tower_service::Service<entelix_core::service::ToolInvocation> for entelix_core::tools::ToolErrorPolicyService<Inner> where Inner: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::clone::Clone + core::marker::Send + 'static, <Inner as tower_service::Service>::Future: core::marker::Send + 'static
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Error = entelix_core::error::Error
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Future = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<serde_json::value::Value, entelix_core::error::Error>> + core::marker::Send)>>
+pub type entelix_core::tools::ToolErrorPolicyService<Inner>::Response = serde_json::value::Value
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::call(&mut self, invocation: entelix_core::service::ToolInvocation) -> Self::Future
+pub fn entelix_core::tools::ToolErrorPolicyService<Inner>::poll_ready(&mut self, cx: &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<entelix_core::error::Result<()>>
 impl<S> tower_service::Service<entelix_core::service::ToolInvocation> for entelix_core::tools::ScopedToolService<S> where S: tower_service::Service<entelix_core::service::ToolInvocation, Response = serde_json::value::Value, Error = entelix_core::error::Error> + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::marker::Send + 'static
 pub type entelix_core::tools::ScopedToolService<S>::Error = entelix_core::error::Error
 pub type entelix_core::tools::ScopedToolService<S>::Future = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<serde_json::value::Value, entelix_core::error::Error>> + core::marker::Send)>>
@@ -4772,9 +4982,11 @@ pub const entelix_core::DEFAULT_TENANT_ID: &str
 pub trait entelix_core::AuditSink: core::marker::Send + core::marker::Sync + 'static
 pub fn entelix_core::AuditSink::record_agent_handoff(&self, from: core::option::Option<&str>, to: &str)
 pub fn entelix_core::AuditSink::record_context_compacted(&self, dropped_chars: usize, retained_chars: usize)
+pub fn entelix_core::AuditSink::record_interrupted(&self, kind: &entelix_core::interruption::InterruptionKind, payload: &serde_json::value::Value)
 pub fn entelix_core::AuditSink::record_memory_recall(&self, tier: &str, namespace_key: &str, hits: usize)
 pub fn entelix_core::AuditSink::record_resumed(&self, from_checkpoint: &str)
 pub fn entelix_core::AuditSink::record_sub_agent_invoked(&self, agent_id: &str, sub_thread_id: &str)
+pub fn entelix_core::AuditSink::record_tool_error_terminal(&self, kind: entelix_core::ToolErrorKind, tool_name: &str)
 pub fn entelix_core::AuditSink::record_usage_limit_exceeded(&self, breach: &entelix_core::run_budget::UsageLimitBreach)
 pub trait entelix_core::BudgetCostEstimator: core::marker::Send + core::marker::Sync + 'static
 pub fn entelix_core::BudgetCostEstimator::calculate_actual<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, request: &'life1 entelix_core::ir::ModelRequest, usage: &'life2 entelix_core::ir::Usage, ctx: &'life3 entelix_core::context::ExecutionContext) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::option::Option<rust_decimal::decimal::Decimal>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
@@ -4809,6 +5021,8 @@ pub fn entelix_core::error::Error::for_llm(&self) -> entelix_core::llm_facing::R
 pub fn entelix_core::error::Error::render_for_llm(&self) -> alloc::string::String
 pub trait entelix_core::NamedLayer
 pub fn entelix_core::NamedLayer::layer_name(&self) -> &'static str
+impl entelix_core::service::NamedLayer for entelix_core::ToolErrorPolicyLayer
+pub fn entelix_core::ToolErrorPolicyLayer::layer_name(&self) -> &'static str
 impl entelix_core::service::NamedLayer for entelix_core::tools::RetryToolLayer
 pub fn entelix_core::tools::RetryToolLayer::layer_name(&self) -> &'static str
 impl entelix_core::service::NamedLayer for entelix_core::tools::ScopedToolLayer

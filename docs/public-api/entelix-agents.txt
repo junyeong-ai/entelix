@@ -9,8 +9,14 @@ pub entelix_agents::AgentEvent::Complete::usage: core::option::Option<entelix_co
 pub entelix_agents::AgentEvent::Failed
 pub entelix_agents::AgentEvent::Failed::envelope: entelix_core::error::ErrorEnvelope
 pub entelix_agents::AgentEvent::Failed::error: alloc::string::String
+pub entelix_agents::AgentEvent::Failed::kind: entelix_agents::FailureKind
 pub entelix_agents::AgentEvent::Failed::run_id: alloc::string::String
 pub entelix_agents::AgentEvent::Failed::tenant_id: entelix_core::tenant_id::TenantId
+pub entelix_agents::AgentEvent::Interrupted
+pub entelix_agents::AgentEvent::Interrupted::kind: entelix_core::interruption::InterruptionKind
+pub entelix_agents::AgentEvent::Interrupted::payload: serde_json::value::Value
+pub entelix_agents::AgentEvent::Interrupted::run_id: alloc::string::String
+pub entelix_agents::AgentEvent::Interrupted::tenant_id: entelix_core::tenant_id::TenantId
 pub entelix_agents::AgentEvent::Started
 pub entelix_agents::AgentEvent::Started::agent: alloc::string::String
 pub entelix_agents::AgentEvent::Started::parent_run_id: core::option::Option<alloc::string::String>
@@ -40,6 +46,7 @@ pub entelix_agents::AgentEvent::ToolError::duration_ms: u64
 pub entelix_agents::AgentEvent::ToolError::envelope: entelix_core::error::ErrorEnvelope
 pub entelix_agents::AgentEvent::ToolError::error: alloc::string::String
 pub entelix_agents::AgentEvent::ToolError::error_for_llm: entelix_core::llm_facing::RenderedForLlm<alloc::string::String>
+pub entelix_agents::AgentEvent::ToolError::kind: entelix_core::tools::error_kind::ToolErrorKind
 pub entelix_agents::AgentEvent::ToolError::run_id: alloc::string::String
 pub entelix_agents::AgentEvent::ToolError::tenant_id: entelix_core::tenant_id::TenantId
 pub entelix_agents::AgentEvent::ToolError::tool: alloc::string::String
@@ -116,6 +123,34 @@ impl core::marker::Unpin for entelix_agents::ExecutionMode
 impl core::marker::UnsafeUnpin for entelix_agents::ExecutionMode
 impl core::panic::unwind_safe::RefUnwindSafe for entelix_agents::ExecutionMode
 impl core::panic::unwind_safe::UnwindSafe for entelix_agents::ExecutionMode
+#[non_exhaustive] pub enum entelix_agents::FailureKind
+pub entelix_agents::FailureKind::Cancelled
+pub entelix_agents::FailureKind::DeadlineExceeded
+pub entelix_agents::FailureKind::Internal
+pub entelix_agents::FailureKind::ModelDispatch
+pub entelix_agents::FailureKind::ToolErrorTerminal
+pub entelix_agents::FailureKind::ToolErrorTerminal::kind: entelix_core::tools::error_kind::ToolErrorKind
+pub entelix_agents::FailureKind::ToolErrorTerminal::tool_name: alloc::string::String
+pub entelix_agents::FailureKind::Unclassified
+pub entelix_agents::FailureKind::UsageLimitExceeded
+impl entelix_agents::FailureKind
+pub fn entelix_agents::FailureKind::from_error(err: &entelix_core::error::Error) -> Self
+pub const fn entelix_agents::FailureKind::wire_id(&self) -> &'static str
+impl core::clone::Clone for entelix_agents::FailureKind
+pub fn entelix_agents::FailureKind::clone(&self) -> entelix_agents::FailureKind
+impl core::cmp::Eq for entelix_agents::FailureKind
+impl core::cmp::PartialEq for entelix_agents::FailureKind
+pub fn entelix_agents::FailureKind::eq(&self, other: &entelix_agents::FailureKind) -> bool
+impl core::fmt::Debug for entelix_agents::FailureKind
+pub fn entelix_agents::FailureKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for entelix_agents::FailureKind
+impl core::marker::Freeze for entelix_agents::FailureKind
+impl core::marker::Send for entelix_agents::FailureKind
+impl core::marker::Sync for entelix_agents::FailureKind
+impl core::marker::Unpin for entelix_agents::FailureKind
+impl core::marker::UnsafeUnpin for entelix_agents::FailureKind
+impl core::panic::unwind_safe::RefUnwindSafe for entelix_agents::FailureKind
+impl core::panic::unwind_safe::UnwindSafe for entelix_agents::FailureKind
 #[non_exhaustive] pub enum entelix_agents::SupervisorDecision
 pub entelix_agents::SupervisorDecision::Agent(alloc::string::String)
 pub entelix_agents::SupervisorDecision::Finish

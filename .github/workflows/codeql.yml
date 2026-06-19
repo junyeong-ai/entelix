@@ -32,7 +32,7 @@ jobs:
         # build-mode: none — CodeQL needs no toolchain.
         language: [rust, actions]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.0.3
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4

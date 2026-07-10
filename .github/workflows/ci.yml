@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -54,7 +54,7 @@ jobs:
         with:
           shared-key: supply-chain
           workspaces: xtask -> target
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.82.10
         with:
           tool: cargo-audit,cargo-deny
       - run: cargo xtask supply-chain
@@ -69,14 +69,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: build-${{ matrix.os }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.82.10
         with:
           tool: cargo-nextest
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
@@ -98,7 +98,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -145,7 +145,7 @@ jobs:
           workspaces: |
             . -> target
             xtask -> target
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.82.10
         with:
           # cargo-public-api ships no prebuilt binaries (source-only via
           # crates.io), so taiki-e's binstall fallback emits a noisy
